@@ -22,3 +22,10 @@ test: sim
 	@set -e; python -m pytest -q tests
 check: doctor build test
 	@set -e; python tools/verify.py
+
+.PHONY: board-check probe
+board-check:
+	@set -e; sh tests/A/run.sh
+probe:
+	@set -e; python tools/flash/swd.py
+check: board-check
