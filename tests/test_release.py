@@ -35,4 +35,3 @@ def test_map():
     rows=list(csv.DictReader((root/'pixel-map.csv').open()))
     assert len(rows)==64
     assert [int(r[c+'_PWM']) for r in rows for c in 'RGB']==[int(v) for v in Path('shared/pixel_map.inc').read_text().split(',')[:-1]]
-
