@@ -1,0 +1,20 @@
+{
+  "sheets": [
+    "d379ab09f5f4915e",
+    "c925341955b13076"
+  ],
+  "release_sha256": "81f565d6f5ef78fdf439650ac722e6a4e2d7e09dc09fecf75c592fba14431043",
+  "components": 105,
+  "hashes": {
+    "BOM.csv": "e54c05bd070072fe16452ef9777f159974582ec7f0639c5ae84f5faf0197c0b1",
+    "CPL.csv": "faecdf6940a059a3a905580ea548ca32469197efbe7c373713e0f5368844a632",
+    "RevA.epro2": "90fcf1eb288e44f089592c6daf4a5cdbb16729f5c84d61188e699fbc5d44bf84",
+    "gd32-rgb8x8-reva-thermal-out-gerber.zip": "a9c44fc5b669d43409a5540b936f7d1e8bfe7357a35b4f76668131d3e6273ff7",
+    "pinout.json": "9f6d80e4a33c256c6071cafae8dd378493d25f1c94a0a1197a17ca666618fb81",
+    "pinout.md": "e91dfbf9cba56afae097e2de5028468c25af94006e2fa0289e0d90f4335be374",
+    "pixel-map.csv": "8ce88de567230fffd72e005f0a045311146961103c29abeab51564d12b0bc82c",
+    "placement.png": "6aa04cd1127b0ad39b00fcb59abdf2660cd22697d49ebfd785691a9dd3138504",
+    "release.json.gz": "220bac6e9cc7cce265e45e6c0dfc956dda13d6b6fee330ff903ab4db46a9a7fb",
+    "schematic.pdf": "f7ae25b327fc4b79335004c07d4aadb8b8a057b8f2992a98f7903a08d8090d6f"
+  }
+}

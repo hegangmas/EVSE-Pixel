@@ -1,0 +1,5 @@
+docs/hardware/RevA/** -text
+*.pdf binary
+*.png binary
+*.gz binary
+docs/hardware/RevA/*.csv whitespace=cr-at-eol
