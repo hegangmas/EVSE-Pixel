@@ -29,3 +29,9 @@ board-check:
 probe:
 	@set -e; python tools/flash/swd.py
 check: board-check
+
+.PHONY: bc-check
+bc-check:
+	@set -e; sh tests/B/run.sh
+	@set -e; sh tests/C/run.sh
+check: bc-check

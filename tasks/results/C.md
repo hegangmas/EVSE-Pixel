@@ -25,3 +25,11 @@
 
 - **待实测（依赖 A、H）**：实板 USB 枚举描述符、macOS `/dev/cu.usbmodem*` 串口识别、100 次往返、VBUS 热拔插恢复（区分 ROM DFU 与应用 CDC）。
 - **交接 G / D**：集成时将 `firmware/services/usb/usb_cdc.c` 加入 `PIXEL_MODULES`；D 可直接通过 `usb_read`/`usb_write` 接入协议帧收发。
+
+## G 集成修订（取代上述临时参数）
+
+- EP0 单包最大 64 B，配置描述符按 64+3 重新提交。新 SETUP 或复位清空剩余状态。EP1 OUT 在完成中断重装，包含零长度包。保留原 512 B 回压。
+- FIFO 清空有轮询上限，失败保持软断开，usb_ready() 为假，应用不启动灯效。ready 表示控制器已初始化，不代表枚举成功。前台操作用保留 PRIMASK 的临界区与 ISR 互斥。
+- 按 GD32F30x 用户手册 §1.5 读取 0x1FFFF7E8 开始的 96 位 UID，编码为 24 位十六进制序列号。开发仍用 1209:0001，发布构建须指定 -DUSB_PRODUCTION=ON -DUSB_VID=... -DUSB_PID=...，拒绝缺值或沿用测试组合，授权由项目方核实。普通 make build 属于开发模式。
+- RevA 总线供电按配置后最大 500 mA 申报，可用 -DUSB_MAX_MA 指定偶数毫安。描述符不执行限流，保留 G 的低 GCC。H 需核实配置前、挂起及最亮时的实际取电。
+- make check 包含 B/C 模块测试、模拟寄存器复现、ARM link_check.elf（真实 A/B/C/G，D/E 替身）。默认 pixel.elf 仍为板级启动。实板需验证两块序列号、Mac 枚举、整包及零长度收发、挂起和拔插恢复。

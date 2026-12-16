@@ -16,6 +16,7 @@ int main(void) {
     if (board_ready()) {
         const AppPorts ports={service_usb,led_init,led_submit,led_poll,led_disable,effect_render};
         usb_init();
+        if (!usb_ready()) { for (;;) __asm__ volatile("wfi"); }
         app_init(&ports,board_ms());
         for (;;) app_tick(board_ms());
     }

@@ -35,3 +35,4 @@ void led_disable(void);
 void usb_init(void);
 void protocol_poll(void);
 void effect_render(Frame *frame,uint8_t mode,uint8_t progress,uint32_t elapsed);
+bool usb_ready(void);

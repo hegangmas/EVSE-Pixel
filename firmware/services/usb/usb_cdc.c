@@ -1,12 +1,41 @@
 #include "board.h"
 #include <string.h>
 
-/*
- * Temporary open-source development VID/PID from pid.codes test range
- * (0x1209:0x0001). Replace with an officially assigned VID/PID before release.
- */
+#if defined(__arm__) && !defined(USB_MOCK_HW)
+#include "gd32f30x.h"
+#define USB_UID(i) REG32(0x1FFFF7E8u + 4u*(i))
+static uint32_t lock_usb(void) {
+    uint32_t saved = __get_PRIMASK();
+    __disable_irq();
+    __DMB();
+    return saved;
+}
+static void unlock_usb(uint32_t saved) {
+    __DMB();
+    __set_PRIMASK(saved);
+}
+#else
+#ifndef USB_UID
+#define USB_UID(i) (i)
+#endif
+#ifndef USB_REGISTER_TEST
+static uint32_t lock_usb(void) { return 0; }
+static void unlock_usb(uint32_t saved) { (void)saved; }
+#endif
+#endif
+
+#if !defined(USB_VID) && !defined(USB_PID) && !defined(USB_PRODUCTION)
 #define USB_VID 0x1209u
 #define USB_PID 0x0001u
+#endif
+#if !defined(USB_VID) || !defined(USB_PID) || (defined(USB_PRODUCTION) && USB_VID==0x1209u && USB_PID==1)
+#error "Supply an assigned USB_VID and USB_PID for production"
+#endif
+_Static_assert(USB_VID>0 && USB_VID<65535 && USB_PID>0 && USB_PID<=65535, "invalid USB IDs");
+#ifndef USB_MAX_MA
+#define USB_MAX_MA 500
+#endif
+_Static_assert(USB_MAX_MA>=2 && USB_MAX_MA<=500 && USB_MAX_MA%2==0, "USB 2.0 power units");
 
 #define USB_RING_SIZE 512u
 #define USB_RING_MASK (USB_RING_SIZE - 1u)
@@ -22,6 +51,8 @@ typedef struct {
     uint16_t wLength;
 } UsbSetup;
 
+static const uint8_t *ep0_tx_ptr;
+static uint16_t ep0_tx_left;
 static struct {
     uint8_t rx_ring[USB_RING_SIZE];
     uint8_t tx_ring[USB_RING_SIZE];
@@ -71,6 +102,8 @@ static void rx_push(const uint8_t *data, uint16_t len) {
 }
 
 static void reset_session_state(void) {
+    ep0_tx_left=0;
+    ep0_tx_ptr=NULL;
     u.configured = false;
     u.suspended = false;
     u.tx_in_flight = false;
@@ -101,7 +134,7 @@ static const uint8_t dev_desc[18] = {
 
 static const uint8_t cfg_desc[67] = {
     /* Configuration Descriptor */
-    9u, 0x02u, 67u, 0u, 2u, 1u, 0u, 0x80u, 50u,
+    9u, 0x02u, 67u, 0u, 2u, 1u, 0u, 0x80u, USB_MAX_MA/2,
     /* Interface 0: CDC Communication */
     9u, 0x04u, 0u, 0u, 1u, 0x02u, 0x02u, 0x01u, 0u,
     /* Header Functional Descriptor */
@@ -131,10 +164,17 @@ static const uint8_t str_prod[30] = {
     30u, 0x03u,
     'E',0,'V',0,'S',0,'E',0,'-',0,'P',0,'i',0,'x',0,'e',0,'l',0,' ',0,'C',0,'D',0,'C',0
 };
-static const uint8_t str_ser[18] = {
-    18u, 0x03u,
-    'R',0,'E',0,'V',0,'A',0,'-',0,'0',0,'0',0,'1',0
-};
+static uint8_t str_ser[50] = {50, 3};
+static bool hw_ready;
+
+static void serial_init(void) {
+    for (unsigned i=0; i<3; ++i) {
+        uint32_t word=USB_UID(i);
+        for (unsigned j=0; j<8; ++j) {
+            str_ser[2+16*i+2*j]="0123456789ABCDEF"[(word>>(28-4*j))&15];
+        }
+    }
+}
 
 /* Low-level hardware hooks (GD32F305 USBFS on ARM, mockable on host) */
 static void ll_init_hw(void);
@@ -147,6 +187,8 @@ static void ll_ep1_tx(const uint8_t *data, uint16_t len);
 static void ll_ep1_rx_arm(void);
 
 static void handle_setup_packet(const UsbSetup *req) {
+    ep0_tx_left=0;
+    ep0_tx_ptr=NULL;
     u.last_setup = *req;
     u.ep0_expect_out_data = false;
 
@@ -231,7 +273,7 @@ static void on_ep1_in_complete(void) {
 
 static void on_ep1_out_data(const uint8_t *data, uint16_t len) {
     u.rx_armed = false;
-    rx_push(data, len);
+    if (len) rx_push(data, len);
     if (u.configured && rx_free() >= USB_BULK_MPS) {
         ll_ep1_rx_arm();
         u.rx_armed = true;
@@ -253,10 +295,12 @@ void usb_init(void) {
     u.line_coding[4] = 0u;
     u.line_coding[5] = 0u;
     u.line_coding[6] = 8u;
+    serial_init();
+    hw_ready=true;
     ll_init_hw();
 }
 
-void usb_poll(void) {
+static void poll_locked(void) {
     bool vbus = ll_vbus_active();
     if (!vbus) {
         if (u.vbus_present || u.configured) {
@@ -294,7 +338,7 @@ void usb_poll(void) {
     }
 }
 
-uint16_t usb_read(uint8_t *dst, uint16_t capacity) {
+static uint16_t read_locked(uint8_t *dst, uint16_t capacity) {
     if (!dst || !capacity) return 0u;
     uint16_t avail = rx_used();
     if (!avail) return 0u;
@@ -306,7 +350,7 @@ uint16_t usb_read(uint8_t *dst, uint16_t capacity) {
     return count;
 }
 
-uint16_t usb_write(const uint8_t *src, uint16_t n) {
+static uint16_t write_locked(const uint8_t *src, uint16_t n) {
     if (!src || !n || !u.vbus_present || !u.configured || u.suspended) return 0u;
     uint16_t space = tx_free();
     if (!space) return 0u;
@@ -318,9 +362,32 @@ uint16_t usb_write(const uint8_t *src, uint16_t n) {
     return count;
 }
 
-#if defined(__arm__) && !defined(USB_MOCK_HW)
-#include "gd32f30x.h"
+bool usb_ready(void) { return hw_ready; }
 
+void usb_poll(void) {
+    if (!hw_ready) return;
+    uint32_t saved=lock_usb();
+    poll_locked();
+    unlock_usb(saved);
+}
+
+uint16_t usb_read(uint8_t *dst, uint16_t capacity) {
+    if (!hw_ready) return 0;
+    uint32_t saved=lock_usb();
+    uint16_t n=read_locked(dst,capacity);
+    unlock_usb(saved);
+    return n;
+}
+
+uint16_t usb_write(const uint8_t *src, uint16_t len) {
+    if (!hw_ready) return 0;
+    uint32_t saved=lock_usb();
+    uint16_t n=write_locked(src,len);
+    unlock_usb(saved);
+    return n;
+}
+
+#if (defined(__arm__) && !defined(USB_MOCK_HW)) || defined(USB_REGISTER_TEST)
 #define USB_REG(off)       REG32(USBFS_BASE + (off))
 #define USB_GAHBCS         USB_REG(0x008u)
 #define USB_GUSBCS         USB_REG(0x00Cu)
@@ -348,8 +415,6 @@ uint16_t usb_write(const uint8_t *src, uint16_t n) {
 #define USB_FIFO(i)        USB_REG(0x1000u + 0x1000u * (i))
 #define USB_PWRCLKCTL      USB_REG(0xE00u)
 
-static const uint8_t *ep0_tx_ptr;
-static uint16_t ep0_tx_left;
 
 static void write_fifo(uint8_t ep, const uint8_t *src, uint16_t len) {
     uint32_t words = (len + 3u) / 4u;
@@ -375,6 +440,7 @@ static void read_fifo(uint8_t *dst, uint16_t len) {
 }
 
 static void ll_init_hw(void) {
+    hw_ready=false;
     if (!board_ready()) return;
 
     RCU_APB2EN |= RCU_APB2EN_PAEN;
@@ -386,6 +452,7 @@ static void ll_init_hw(void) {
     RCU_AHBRST &= ~RCU_AHBRST_USBFSRST;
 
     /* Force device mode, internal FS PHY */
+    USB_DCTL |= BIT(1);
     USB_GUSBCS = BIT(30) | BIT(6) | (5u << 10);
     USB_PWRCLKCTL = 0u;
     USB_DCFG = 0x3u; /* Full speed */
@@ -398,7 +465,16 @@ static void ll_init_hw(void) {
     USB_DIEP2TFLEN = (32u << 16) | 288u;
 
     USB_GRSTCTL = BIT(5) | BIT(4) | (0x10u << 6);
-    while (USB_GRSTCTL & (BIT(5) | BIT(4))) {}
+    uint32_t budget=1000000;
+    while (USB_GRSTCTL & (BIT(5) | BIT(4))) {
+        if (--budget==0) {
+            USB_GAHBCS=0;
+            USB_GINTEN=0;
+            USB_DCTL |= BIT(1);
+            return;
+        }
+    }
+    hw_ready=true;
 
     USB_GINTF = 0xFFFFFFFFu;
     USB_GINTEN = BIT(12) | BIT(13) | BIT(4) | BIT(18) | BIT(19) | BIT(11) | BIT(31);
@@ -418,9 +494,9 @@ static void ll_set_address(uint8_t addr) {
 
 static void ll_ep0_tx(const uint8_t *data, uint16_t len) {
     uint16_t chunk = len > USB_EP0_MPS ? USB_EP0_MPS : len;
-    ep0_tx_ptr = data + chunk;
+    ep0_tx_ptr = len > chunk ? data + chunk : NULL;
     ep0_tx_left = (uint16_t)(len - chunk);
-    USB_DIEPLEN(0u) = (1u << 19) | len;
+    USB_DIEPLEN(0u) = (1u << 19) | chunk;
     USB_DIEPCTL(0u) |= BIT(31) | BIT(26);
     if (chunk > 0u) write_fifo(0u, data, chunk);
 }
@@ -470,11 +546,12 @@ void USBFS_IRQHandler(void) {
         USB_DIEPINTEN = BIT(0);
         USB_DOEPINTEN = BIT(0) | BIT(3);
         USB_GINTF = BIT(12);
+        return;
     }
     if (gint & BIT(13)) { /* ENUMF */
         USB_DIEPCTL(0u) &= ~0x3u;
-        USB_DOEPCTL(0u) |= BIT(31) | BIT(26);
         USB_DOEPLEN(0u) = (1u << 29) | (1u << 19) | 64u;
+        USB_DOEPCTL(0u) |= BIT(31) | BIT(26);
         USB_GINTF = BIT(13);
     }
     if (gint & BIT(4)) { /* RXFNEIF */
@@ -492,16 +569,16 @@ void USBFS_IRQHandler(void) {
             setup.wIndex = (uint16_t)(raw[4] | ((uint16_t)raw[5] << 8));
             setup.wLength = (uint16_t)(raw[6] | ((uint16_t)raw[7] << 8));
             u.last_setup = setup;
-        } else if (pstat == 0x2u && bcnt > 0u) {
+        } else if (pstat == 0x2u) {
             uint8_t tmp[64];
             uint16_t n = bcnt > 64u ? 64u : bcnt;
-            read_fifo(tmp, n);
+            if (n) read_fifo(tmp, n);
             if (ep == 0u && u.ep0_expect_out_data && n >= 7u) {
                 memcpy(u.line_coding, tmp, 7u);
                 u.ep0_expect_out_data = false;
                 ll_ep0_tx(NULL, 0u);
             } else if (ep == 1u) {
-                on_ep1_out_data(tmp, n);
+                if (n) rx_push(tmp, n);
             }
         } else if (bcnt > 0u) {
             uint8_t discard[64];
@@ -514,10 +591,7 @@ void USBFS_IRQHandler(void) {
             uint32_t epint = USB_DIEPINTF(0u);
             USB_DIEPINTF(0u) = epint;
             if ((epint & BIT(0)) && ep0_tx_left > 0u) {
-                uint16_t chunk = ep0_tx_left > USB_EP0_MPS ? USB_EP0_MPS : ep0_tx_left;
-                write_fifo(0u, ep0_tx_ptr, chunk);
-                ep0_tx_ptr += chunk;
-                ep0_tx_left = (uint16_t)(ep0_tx_left - chunk);
+                ll_ep0_tx(ep0_tx_ptr, ep0_tx_left);
             }
         }
         if (daint & BIT(1)) {
@@ -536,7 +610,10 @@ void USBFS_IRQHandler(void) {
             USB_DOEPCTL(0u) |= BIT(31) | BIT(26);
         }
         if (daint & BIT(1)) {
-            USB_DOEPINTF(1u) = USB_DOEPINTF(1u);
+            uint32_t flags=USB_DOEPINTF(1u);
+            USB_DOEPINTF(1u)=flags;
+            // Re-arm on transfer completion, even when no FIFO payload arrived.
+            if (flags & BIT(0)) on_ep1_out_data(NULL, 0);
         }
     }
     if (gint & BIT(11)) { /* SP */
