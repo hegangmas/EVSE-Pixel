@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(board_check C)
+include(../../firmware/bsp/board.cmake)
+add_executable(minimal.elf ../../firmware/startup/reset.c minimal.c)
+target_link_libraries(minimal.elf PRIVATE board gcc)
+target_link_options(minimal.elf PRIVATE -nostdlib "-T${A_ROOT}/firmware/linker/reva.ld" -Wl,-Map=minimal.map)

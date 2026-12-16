@@ -1,0 +1,5 @@
+set(A_ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
+add_library(board STATIC ${A_ROOT}/firmware/bsp/board.c)
+target_compile_definitions(board PUBLIC GD32F30X_CL HXTAL_VALUE=25000000U)
+target_include_directories(board PUBLIC ${A_ROOT}/firmware/bsp ${A_ROOT}/firmware/platform ${A_ROOT}/shared)
+target_include_directories(board SYSTEM PUBLIC ${A_ROOT}/third_party/gd32/include)

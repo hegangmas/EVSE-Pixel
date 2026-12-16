@@ -1,0 +1,123 @@
+#include "board.h"
+#include "gd32f30x.h"
+_Static_assert(HXTAL_VALUE == 25000000u, "RevA crystal");
+uint32_t SystemCoreClock = 8000000;
+static volatile uint32_t ticks;
+static bool ready;
+
+void SysTick_Handler(void) { ++ticks; }
+uint32_t board_ms(void) { return ticks; }
+bool board_ready(void) { return ready; }
+void board_led_enable(bool enable) {
+    if (ready && enable) GPIO_BOP(GPIOB) = 1;
+    else GPIO_BC(GPIOB) = 1;
+}
+
+static bool wait_bits(volatile uint32_t *reg, uint32_t mask, uint32_t value) {
+    for (unsigned i=0; i<1000000; ++i)
+        if ((*reg & mask)==value) return true;
+    return false;
+}
+
+// Reset entry on IRC8M only. Do not enable USB on a failed clock transition.
+static bool start_pll(void) {
+    RCU_CTL |= RCU_CTL_HXTALEN;
+    if (!wait_bits(&RCU_CTL,RCU_CTL_HXTALSTB,RCU_CTL_HXTALSTB)) return false;
+    RCU_APB1EN |= RCU_APB1EN_PMUEN;
+    PMU_CTL |= PMU_CTL_LDOVS;
+    RCU_CFG0 = RCU_APB1_CKAHB_DIV2 | RCU_PLLSRC_HXTAL_IRC48M |
+               RCU_PLL_MUL18 | RCU_CKUSB_CKPLL_DIV1_5;
+    RCU_CFG1 = RCU_PREDV0SRC_CKPLL1 | RCU_PLL1_MUL8 |
+               RCU_PREDV1_DIV5 | RCU_PREDV0_DIV10;
+    RCU_CTL |= RCU_CTL_PLL1EN;
+    if (!wait_bits(&RCU_CTL,RCU_CTL_PLL1STB,RCU_CTL_PLL1STB)) return false;
+    RCU_CTL |= RCU_CTL_PLLEN;
+    if (!wait_bits(&RCU_CTL,RCU_CTL_PLLSTB,RCU_CTL_PLLSTB)) return false;
+    PMU_CTL |= PMU_CTL_HDEN;
+    if (!wait_bits(&PMU_CS,PMU_CS_HDRF,PMU_CS_HDRF)) return false;
+    PMU_CTL |= PMU_CTL_HDS;
+    if (!wait_bits(&PMU_CS,PMU_CS_HDSRF,PMU_CS_HDSRF)) return false;
+    RCU_CFG0 |= RCU_CKSYSSRC_PLL;
+    return wait_bits(&RCU_CFG0,RCU_CFG0_SCSS,RCU_SCSS_PLL);
+}
+
+static void bus_reset(void) {
+    RCU_APB1RST |= RCU_APB1RST_I2C0RST;
+    RCU_APB1RST &= ~RCU_APB1RST_I2C0RST;
+    I2C_CTL1(I2C0)=36;
+    I2C_CKCFG(I2C0)=I2C_CKCFG_FAST | 30u;
+    I2C_RT(I2C0)=11;
+    I2C_SADDR0(I2C0)=1u<<14;
+    I2C_CTL0(I2C0)=I2C_CTL0_I2CEN;
+}
+
+void board_init(void) {
+    ready=false;
+    RCU_APB2EN |= RCU_APB2EN_PBEN;
+    board_led_enable(false);
+    GPIO_CTL0(GPIOB)=(GPIO_CTL0(GPIOB)&~15u)|2u;
+    if (!start_pll()) {
+        RCU_CFG0 &= ~RCU_CFG0_SCS;
+        if (wait_bits(&RCU_CFG0,RCU_CFG0_SCSS,RCU_SCSS_IRC8M)) {
+            SystemCoreClock=8000000;
+            SysTick_Config(8000);
+        }
+        return;
+    }
+    SystemCoreClock=72000000;
+    if (SysTick_Config(72000)) return;
+    GPIO_CTL0(GPIOB) |= 0xff000000u; // PB6/7 alternate open drain
+    RCU_APB1EN |= RCU_APB1EN_I2C0EN;
+    bus_reset();
+    ready=true;
+}
+
+static enum { IDLE, START, ADDRESS, DATA, DRAIN, STOP } phase;
+static uint32_t since;
+static const uint8_t *bytes;
+static uint16_t left;
+static uint8_t target;
+Result bus_write(uint8_t addr, const uint8_t *p, uint16_t n) {
+    if (!ready || addr>127 || !p || !n || n>193) return FAULT;
+    if (phase!=IDLE || (I2C_STAT1(I2C0)&I2C_STAT1_I2CBSY)) return BUSY;
+    since=board_ms();
+    bytes=p;
+    left=n;
+    target=addr<<1;
+    phase=START;
+    I2C_CTL0(I2C0)|=I2C_CTL0_START;
+    return OK;
+}
+Result bus_poll(void) {
+    if (!ready) return FAULT;
+    if (phase==IDLE) return OK;
+    uint32_t s=I2C_STAT0(I2C0);
+    if (board_ms()-since>=12 || (s&0xdf00u)) {
+        if (I2C_STAT1(I2C0)&I2C_STAT1_MASTER) I2C_CTL0(I2C0)|=I2C_CTL0_STOP;
+        bus_reset();
+        phase=IDLE;
+        return FAULT;
+    }
+    switch (phase) {
+    case START:
+        if (s&I2C_STAT0_SBSEND) { I2C_DATA(I2C0)=target; phase=ADDRESS; }
+        break;
+    case ADDRESS:
+        if (s&I2C_STAT0_ADDSEND) { (void)I2C_STAT1(I2C0); phase=DATA; }
+        break;
+    case DATA:
+        if (s&I2C_STAT0_TBE) {
+            I2C_DATA(I2C0)=*bytes++;
+            if (!--left) phase=DRAIN;
+        }
+        break;
+    case DRAIN:
+        if (s&I2C_STAT0_BTC) { I2C_CTL0(I2C0)|=I2C_CTL0_STOP; phase=STOP; }
+        break;
+    case STOP:
+        if (!(I2C_STAT1(I2C0)&I2C_STAT1_I2CBSY)) { phase=IDLE; return OK; }
+        break;
+    default: break;
+    }
+    return BUSY;
+}
