@@ -3,6 +3,11 @@
 #undef REG32
 static volatile uint32_t regs[65536];
 #define REG32(addr) regs[((addr)>>2)&65535u]
+static unsigned samples,release_after;
+static unsigned sense(void) {
+    return (++samples>=release_after ? 192u : 64u);
+}
+#define BUS_SENSE() sense()
 #include "../../firmware/bsp/board.c"
 int main(void) {
     uint8_t p[]={0x44,0x55};
@@ -30,4 +35,20 @@ int main(void) {
     assert(bus_poll()==BUSY && I2C_DATA(I2C0)==0x55);
     I2C_STAT0(I2C0)=4;
     assert(bus_poll()==BUSY && bus_poll()==OK);
+    release_after=100;
+    assert(!bus_recover() && samples<30);
+    samples=0;
+    release_after=7;
+    assert(bus_recover() && samples>=7);
+    uint8_t value=0;
+    assert(bus_read_reg(0x50,0x18,&value)==OK);
+    unsigned flags[]={1,2,128,4,1,2,64};
+    for (unsigned i=0;i<7;i++) {
+        I2C_STAT0(I2C0)=flags[i];
+        if (i==6) I2C_DATA(I2C0)=0x55;
+        assert(bus_poll()==BUSY);
+        if (i==2) assert(I2C_DATA(I2C0)==0x18);
+        if (i==4) assert(I2C_DATA(I2C0)==0xa1);
+    }
+    assert(bus_poll()==OK && value==0x55);
 }

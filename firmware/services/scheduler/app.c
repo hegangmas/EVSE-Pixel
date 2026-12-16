@@ -3,7 +3,15 @@
 
 enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM };
 enum { GCC_LIMIT=0x20, TX_TIMEOUT=30 };
+static const uint8_t gamma_lut[21][256]={
+#include "gamma.inc"
+};
 static struct {
+    Calibration cal;
+    uint32_t failed_at;
+    unsigned retries;
+    bool restart;
+    uint8_t scan, flags[48];
     AppPorts io;
     AppStats stats;
     Frame stream;
@@ -18,13 +26,17 @@ static struct {
 void app_init(const AppPorts *ports, uint32_t now) {
     memset(&app,0,sizeof app);
     app.io=*ports;
+    app.cal=(Calibration){10,{100,100,100},1};
     app.last=app.init_at=now;
     app.io.disable();
 }
 
 AppStats app_stats(void) { return app.stats; }
 
-static void fault(void) {
+static void fault(uint32_t now) {
+    app.failed_at=now;
+    app.pending=app.blocked=false;
+    if (app.scan==1) app.scan=3;
     app.failed=true;
     app.stats.errors++;
     app.io.disable();
@@ -36,15 +48,19 @@ static void off(void) {
 }
 
 Result app_state(uint8_t mode, uint8_t progress, uint32_t now) {
-    if (app.failed || mode>COMPLETE || progress>100) return FAULT;
+    if (mode>COMPLETE || progress>100) return FAULT;
+    if (!mode) { app_disconnect(); return OK; }
+    if (app.scan==1) return BUSY;
+    if (app.failed) return FAULT;
     if (mode!=app.mode) app.start=now;
     app.mode=mode;
     app.progress=progress;
-    if (!mode) off();
+
     return OK;
 }
 
 Result app_brightness(uint8_t percent) {
+    if (app.scan==1) return BUSY;
     if (app.failed || percent>100) return FAULT;
     app.brightness=percent;
     if (!percent) app.io.disable();
@@ -52,6 +68,7 @@ Result app_brightness(uint8_t percent) {
 }
 
 Result app_frame(const Frame *frame, uint32_t now) {
+    if (app.scan==1) return BUSY;
     if (app.failed || !frame) return FAULT;
     app.stream=*frame;
     app.start=now;
@@ -59,18 +76,70 @@ Result app_frame(const Frame *frame, uint32_t now) {
     return OK;
 }
 
+Result app_calibrate(Calibration c) {
+    if (c.gamma10<10 || c.gamma10>30 || c.deghost>1) return FAULT;
+    for (unsigned i=0;i<3;i++) if (c.gain[i]>100) return FAULT;
+    if (app.scan==1 || app.failed) return BUSY;
+    if (app.cal.deghost!=c.deghost) app.restart=true;
+    app.cal=c;
+    return OK;
+}
+Result app_scan(void) {
+    if (app.failed) return FAULT;
+    if (!app.initialized || app.mode || app.pending || app.restart || app.scan==1) return BUSY;
+    app.scan=1;
+    return OK;
+}
+uint8_t app_diagnostics(uint8_t flags[48]) {
+    if (app.scan==2) memcpy(flags,app.flags,48);
+    else memset(flags,0,48);
+    return app.scan;
+}
+void app_disconnect(void) {
+    off();
+    app.brightness=0;
+    if (app.scan==1) {
+        app.scan=3;
+        app.restart=true;
+        app.pending=false;
+    }
+}
+
 static void service_led(uint32_t now) {
-    if (app.failed) return;
+    if (app.failed) {
+        if (app.retries>=4 || now-app.failed_at<(250u<<app.retries)) return;
+        ++app.retries;
+        app.failed=false;
+        app.restart=true;
+    }
+    if (app.restart && !app.pending) {
+        app.restart=false;
+        app.initialized=false;
+        app.init_at=now;
+        app.io.disable();
+        if (!led_recover()) { fault(now); return; }
+        led_deghost(app.cal.deghost);
+    }
+    if (app.scan==1) {
+        Result scan=led_scan(now,app.flags);
+        if (scan==FAULT) fault(now);
+        else if (scan==OK) {
+            app.scan=2;
+            app.restart=true;
+        }
+        return;
+    }
     if (!app.initialized) {
         Result r=app.io.init();
         if (r==OK) app.initialized=true;
-        else if (r==FAULT || now-app.init_at>=250) fault();
+        else if (r==FAULT || now-app.init_at>=250) fault(now);
     } else if (app.pending) {
         Result r=app.io.poll();
         if (r==OK) {
             app.pending=false;
             app.stats.completed++;
-        } else if (r==FAULT || now-app.sent_at>=TX_TIMEOUT) fault();
+            app.retries=0;
+        } else if (r==FAULT || now-app.sent_at>=TX_TIMEOUT) fault(now);
     }
 }
 
@@ -85,7 +154,7 @@ static void schedule(uint32_t now) {
     app.remainder=acc%1000;
     if (!due) return;
     app.stats.slots+=due;
-    if (app.failed || !app.initialized || app.pending) {
+    if (app.failed || !app.initialized || app.pending || app.restart || app.scan==1) {
         app.stats.dropped+=due;
         return;
     }
@@ -96,10 +165,20 @@ static void schedule(uint32_t now) {
         else app.io.render(&f,app.mode,app.progress,now-app.start);
     }
     uint8_t *out=app.pwm[app.next];
+    unsigned desired=app.mode ? GCC_LIMIT*app.brightness : 0;
+    uint8_t gcc=(desired+99)/100;
+    if (gcc) {
+        const uint8_t *curve=gamma_lut[app.cal.gamma10-10];
+        unsigned divisor=gcc*10000u;
+        for (unsigned y=0;y<8;y++)
+            for (unsigned x=0;x<8;x++)
+                for (unsigned c=0;c<3;c++) {
+                    uint8_t *v=&f.rgb[y][x][c];
+                    unsigned scaled=curve[*v]*desired*app.cal.gain[c];
+                    *v=(scaled+divisor/2)/divisor;
+                }
+    }
     frame_pack(&f,out);
-    for (unsigned i=0;i<192;++i)
-        out[i]=(out[i]*app.brightness+50u)/100u;
-    uint8_t gcc=(app.brightness && app.mode) ? GCC_LIMIT : 0;
     Result r=app.io.submit(out,gcc);
     if (r==OK) {
         app.blocked=false;
@@ -113,7 +192,7 @@ static void schedule(uint32_t now) {
             app.blocked=true;
             app.blocked_at=now;
         }
-        if (r==FAULT || now-app.blocked_at>=TX_TIMEOUT) fault();
+        if (r==FAULT || now-app.blocked_at>=TX_TIMEOUT) fault(now);
     }
 }
 

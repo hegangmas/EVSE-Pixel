@@ -36,3 +36,16 @@ void usb_init(void);
 void protocol_poll(void);
 void effect_render(Frame *frame,uint8_t mode,uint8_t progress,uint32_t elapsed);
 bool usb_ready(void);
+bool usb_online(void);
+bool bus_recover(void);
+Result bus_read_reg(uint8_t addr, uint8_t reg, uint8_t *out);
+bool led_recover(void);
+void led_deghost(bool enable);
+Result led_scan(uint32_t now, uint8_t flags[48]);
+typedef struct {
+    uint8_t gamma10, gain[3], deghost;
+} Calibration;
+Result app_calibrate(Calibration value);
+Result app_scan(void);
+uint8_t app_diagnostics(uint8_t flags[48]);
+void app_disconnect(void);

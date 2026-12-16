@@ -10,3 +10,5 @@ if cc -std=c11 -DUSB_PRODUCTION -Ifirmware/bsp -Ishared -c tests/C/registers.c -
 fi
 grep -q 'Supply an assigned' build/c/id.log
 cc -std=c11 -DUSB_PRODUCTION -DUSB_VID=123 -DUSB_PID=456 -Ifirmware/bsp -Ishared -c tests/C/registers.c -o build/c/ids.o
+cc -std=c11 -Wall -Wextra -Werror -DPIXEL_GPIO_VBUS -Ifirmware/bsp -Ishared tests/C/registers.c -o build/c/gpio
+build/c/gpio

@@ -1,4 +1,5 @@
 #include "board.h"
+#include <stddef.h>
 #include "gd32f30x.h"
 _Static_assert(HXTAL_VALUE == 25000000u, "RevA crystal");
 uint32_t SystemCoreClock = 8000000;
@@ -68,11 +69,58 @@ void board_init(void) {
     if (SysTick_Config(72000)) return;
     GPIO_CTL0(GPIOB) |= 0xff000000u; // PB6/7 alternate open drain
     RCU_APB1EN |= RCU_APB1EN_I2C0EN;
-    bus_reset();
     ready=true;
+    bus_recover();
 }
 
-static enum { IDLE, START, ADDRESS, DATA, DRAIN, STOP } phase;
+static enum { IDLE, START, ADDRESS, DATA, DRAIN, RESTART, READ_ADDR, RECEIVE, STOP } phase;
+// Only invoked when abandoning the previous transfer. Both lines open-drain.
+enum { SCL=1u<<6, SDA=1u<<7 };
+#ifndef BUS_SENSE
+#define BUS_SENSE() GPIO_ISTAT(GPIOB)
+#endif
+static void settle(void) {
+    for (volatile unsigned n=0;n<100;++n) {}
+}
+static bool scl_high(void) {
+    GPIO_BOP(GPIOB)=SCL;
+    for (unsigned n=0;n<1000;++n)
+        if (BUS_SENSE()&SCL) return true;
+    return false;
+}
+bool bus_recover(void) {
+    if (!ready) return false;
+    phase=IDLE;
+    I2C_CTL0(I2C0)=0;
+    GPIO_BOP(GPIOB)=SCL|SDA;
+    GPIO_CTL0(GPIOB)=(GPIO_CTL0(GPIOB)&0xffffffu)|0x66000000u;
+    settle();
+    bool ok=scl_high();
+    if (ok && !(BUS_SENSE()&SDA)) {
+        for (unsigned n=0;n<9 && ok && !(BUS_SENSE()&SDA);++n) {
+            GPIO_BC(GPIOB)=SCL;
+            settle();
+            ok=scl_high();
+            settle();
+        }
+        if (ok) {
+            GPIO_BC(GPIOB)=SCL;
+            settle();
+            GPIO_BC(GPIOB)=SDA;
+            settle();
+            ok=scl_high();
+            settle();
+            GPIO_BOP(GPIOB)=SDA;
+            settle();
+        }
+    }
+    ok=ok && (BUS_SENSE()&(SCL|SDA))==(SCL|SDA);
+    GPIO_CTL0(GPIOB)|=0xff000000u;
+    bus_reset();
+    return ok;
+}
+
+static uint8_t *destination;
 static uint32_t since;
 static const uint8_t *bytes;
 static uint16_t left;
@@ -81,6 +129,7 @@ Result bus_write(uint8_t addr, const uint8_t *p, uint16_t n) {
     if (!ready || addr>127 || !p || !n || n>193) return FAULT;
     if (phase!=IDLE || (I2C_STAT1(I2C0)&I2C_STAT1_I2CBSY)) return BUSY;
     since=board_ms();
+    destination=NULL;
     bytes=p;
     left=n;
     target=addr<<1;
@@ -88,6 +137,14 @@ Result bus_write(uint8_t addr, const uint8_t *p, uint16_t n) {
     I2C_CTL0(I2C0)|=I2C_CTL0_START;
     return OK;
 }
+Result bus_read_reg(uint8_t addr,uint8_t reg,uint8_t *out) {
+    static uint8_t index;
+    if (!out) return FAULT;
+    Result r=bus_write(addr,&index,1);
+    if (r==OK) { index=reg; destination=out; }
+    return r;
+}
+
 Result bus_poll(void) {
     if (!ready) return FAULT;
     if (phase==IDLE) return OK;
@@ -112,7 +169,33 @@ Result bus_poll(void) {
         }
         break;
     case DRAIN:
-        if (s&I2C_STAT0_BTC) { I2C_CTL0(I2C0)|=I2C_CTL0_STOP; phase=STOP; }
+        if (s&I2C_STAT0_BTC) {
+            if (destination) {
+                I2C_CTL0(I2C0)|=I2C_CTL0_START;
+                phase=RESTART;
+            } else { I2C_CTL0(I2C0)|=I2C_CTL0_STOP; phase=STOP; }
+        }
+        break;
+    case RESTART:
+        if (s&I2C_STAT0_SBSEND) { I2C_DATA(I2C0)=target|1; phase=READ_ADDR; }
+        break;
+    case READ_ADDR:
+        if (s&I2C_STAT0_ADDSEND) {
+#ifdef __arm__
+            uint32_t saved=__get_PRIMASK();
+            __disable_irq();
+#endif
+            I2C_CTL0(I2C0)&=~I2C_CTL0_ACKEN;
+            (void)I2C_STAT1(I2C0);
+            I2C_CTL0(I2C0)|=I2C_CTL0_STOP;
+#ifdef __arm__
+            __set_PRIMASK(saved);
+#endif
+            phase=RECEIVE;
+        }
+        break;
+    case RECEIVE:
+        if (s&I2C_STAT0_RBNE) { *destination=I2C_DATA(I2C0); phase=STOP; }
         break;
     case STOP:
         if (!(I2C_STAT1(I2C0)&I2C_STAT1_I2CBSY)) { phase=IDLE; return OK; }

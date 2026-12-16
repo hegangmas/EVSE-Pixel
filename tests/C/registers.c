@@ -24,7 +24,8 @@ static void unlock_usb(uint32_t saved) { masked=saved; }
 #define RCU_APB2EN_PAEN 1
 #define RCU_AHBEN_USBFSEN 1
 #define RCU_AHBRST_USBFSRST 1
-#define GPIO_ISTAT(x) 1
+static volatile unsigned power=1;
+#define GPIO_ISTAT(x) power
 #define GPIO_ISTAT_ISTAT9 1
 #define NVIC_EnableIRQ(x) ((void)0)
 #include "../../firmware/services/usb/usb_cdc.c"
@@ -45,6 +46,7 @@ static void receive(unsigned n) {
     USBFS_IRQHandler();
 }
 int main(void) {
+    regs[0]=BIT(19);
     ready=false;
     usb_init();
     assert(!usb_ready());
@@ -90,5 +92,43 @@ int main(void) {
     USB_GINTF=BIT(12);
     USBFS_IRQHandler();
     assert(!tx_used() && !rx_used() && !usb_write(out,3) && !masked);
+#ifdef PIXEL_GPIO_VBUS
+    assert(USB_GCCFG==(BIT(16)|BIT(21)));
+#else
+    assert(USB_GCCFG==(BIT(16)|BIT(19)));
+#endif
+    regs[0]=0;
+    power=0;
+    usb_poll();
+    assert(USB_DCTL&BIT(1));
+    regs[0]=BIT(19);
+    power=1;
+    usb_poll();
+    assert(!(USB_DCTL&BIT(1)));
+    u.configured=true;
+    handle_setup_packet(&(UsbSetup){0x81,10,0,1,1});
+    assert(USB_FIFO(0)==0 && USB_DIEPLEN(0)==(BIT(19)|1));
+    handle_setup_packet(&(UsbSetup){1,11,0,1,0});
+    assert(USB_DIEPLEN(0)==BIT(19));
+    USB_DIEPCTL(1)=BIT(21);
+    handle_setup_packet(&(UsbSetup){0x82,0,0,0x81,2});
+    assert(USB_FIFO(0)==1);
+    handle_setup_packet(&(UsbSetup){2,1,0,0x81,0});
+    assert(!(USB_DIEPCTL(1)&BIT(21)) && (USB_DIEPCTL(1)&BIT(28)));
+    u.last_setup.wLength=100;
+    control_in(cfg_desc,64);
+    complete_in();
+    assert(USB_DIEPLEN(0)==BIT(19));
+    complete_in();
+    assert(!USB_DIEPLEN(0));
+    handle_setup_packet(&(UsbSetup){0x21,0x20,0,0,7});
+    USB_FIFO(0)=42;
+    USB_GRSTATP=(2u<<17)|(7u<<4);
+    USB_GINTF=BIT(4);
+    USBFS_IRQHandler();
+    assert(!USB_DIEPLEN(0) && u.coding_received);
+    USB_DOEPINTF(0)=1; USB_DAEPINT=BIT(16); USB_GINTF=BIT(19);
+    USBFS_IRQHandler();
+    assert(u.line_coding[0]==42 && USB_DIEPLEN(0)==BIT(19));
     puts("USB register regression passed");
 }

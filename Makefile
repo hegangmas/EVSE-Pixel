@@ -35,3 +35,9 @@ bc-check:
 	@set -e; sh tests/B/run.sh
 	@set -e; sh tests/C/run.sh
 check: bc-check
+
+.PHONY: bench-gpio
+bench-gpio:
+	@set -e; cmake -S . -B build/gpio -G Ninja -DCMAKE_TOOLCHAIN_FILE=$(CURDIR)/tools/arm.cmake -DPIXEL_GPIO_VBUS=ON
+	@set -e; cmake --build build/gpio --target bench.elf
+check: bench-gpio

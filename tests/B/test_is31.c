@@ -92,6 +92,13 @@ static void run_init_to_ok(void) {
     assert(r == OK);
 }
 
+bool bus_recover(void) { bus_busy=false; return true; }
+static unsigned reads;
+Result bus_read_reg(uint8_t addr,uint8_t reg,uint8_t *out) {
+    assert(addr==0x50 && reg==0x18+reads);
+    *out=reads++;
+    return OK;
+}
 int main(void) {
     uint8_t pwm[192];
 
@@ -106,7 +113,7 @@ int main(void) {
     bus_write_busy_once = 1;
     run_init_to_ok();
     assert(!sdb_enabled);
-    assert(tx_count == 9u);
+    assert(tx_count == 10u && tx_log[9].data[0]==15 && tx_log[9].data[1]==7 && tx_log[9].data[2]==7);
     /* Unlock + PG0 + 24 LED enable bytes */
     assert(tx_log[0].len == 2u && tx_log[0].data[0] == 0xFEu && tx_log[0].data[1] == 0xC5u);
     assert(tx_log[1].len == 2u && tx_log[1].data[0] == 0xFDu && tx_log[1].data[1] == 0x00u);
@@ -205,6 +212,19 @@ int main(void) {
     while (led_poll() == BUSY) {}
     assert(sdb_enabled);
 
+    led_disable();
+    tx_count=0;
+    uint8_t flags[48];
+    Result result=BUSY;
+    for (unsigned i=0;i<200 && result==BUSY;++i) result=led_scan(i,flags);
+    assert(result==OK && reads==48 && flags[47]==47 && !sdb_enabled);
+    assert(led_recover());
+    tx_count=0;
+    led_deghost(false);
+    run_init_to_ok();
+    assert(tx_log[9].data[1]==0 && tx_log[9].data[2]==0);
+    assert(led_scan(300,flags)==BUSY);
+    assert(led_scan(450,flags)==FAULT && !sdb_enabled);
     printf("B IS31FL3733 driver tests passed\n");
     return 0;
 }

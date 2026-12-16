@@ -1,6 +1,6 @@
 # 架构与接口所有权
 
-当前链路为 demo_render → Frame → frame_pack → RAM。主机模拟器复用 demo_render。其余为待实现端口，见 shared/ports.h。
+台架链路详见 [联调说明](bench.md)。主机模拟器复用 demo_render。其余为待实现端口，见 shared/ports.h。
 
 目标链路为 USB CDC → 协议 → 应用状态机 → 动画或推流 → 亮度和电流限制 → PG1 转换 → LED 驱动 → I²C。USB 和业务逻辑均不能绕开限流。标准 C 渲染不依赖 SDK，首版裸机前台轮询，ISR 只搬运字节和记录事件。
 

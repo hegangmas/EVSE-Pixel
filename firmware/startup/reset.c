@@ -1,7 +1,13 @@
 #include <stdint.h>
 extern uint32_t _stack, _load, _data, _edata, _bss, _ebss;
 int main(void);
-void trap(void) { for (;;) {} }
+void trap(void) {
+    // RevA PB0, atomic clear. No stack-dependent driver calls.
+    __asm__ volatile("cpsid i");
+    *(volatile uint32_t *)0x40010C14u=1u;
+    __asm__ volatile("dsb");
+    for (;;) {}
+}
 void Reset_Handler(void) {
     uint32_t *src = &_load;
     for (uint32_t *p = &_data; p < &_edata;) *p++ = *src++;

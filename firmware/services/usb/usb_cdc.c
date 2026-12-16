@@ -73,7 +73,8 @@ static struct {
     uint8_t ep0_buf[64];
     uint8_t ep1_in_buf[USB_BULK_MPS];
     UsbSetup last_setup;
-    bool ep0_expect_out_data;
+    bool ep0_expect_out_data, coding_received, ep0_zlp;
+    uint8_t coding[7];
 } u;
 
 static uint16_t rx_used(void) {
@@ -104,6 +105,7 @@ static void rx_push(const uint8_t *data, uint16_t len) {
 static void reset_session_state(void) {
     ep0_tx_left=0;
     ep0_tx_ptr=NULL;
+    u.ep0_zlp=u.coding_received=false;
     u.configured = false;
     u.suspended = false;
     u.tx_in_flight = false;
@@ -166,6 +168,14 @@ static const uint8_t str_prod[30] = {
 };
 static uint8_t str_ser[50] = {50, 3};
 static bool hw_ready;
+#if !defined(USB_MOCK_HW) || defined(USB_REGISTER_TEST)
+static void link_set(bool connected);
+static bool halted(uint8_t ep, bool clear);
+#else
+static void link_set(bool connected) { (void)connected; }
+static bool halted(uint8_t ep,bool clear) { (void)ep; (void)clear; return false; }
+#endif
+static void control_in(const uint8_t *data,uint16_t size);
 
 static void serial_init(void) {
     for (unsigned i=0; i<3; ++i) {
@@ -186,14 +196,40 @@ static void ll_ep_configure_data(bool enable);
 static void ll_ep1_tx(const uint8_t *data, uint16_t len);
 static void ll_ep1_rx_arm(void);
 
+static void control_in(const uint8_t *data,uint16_t size) {
+    uint16_t limit=u.last_setup.wLength;
+    u.ep0_zlp=size && size<limit && size%USB_EP0_MPS==0;
+    ll_ep0_tx(data,size<limit ? size : limit);
+}
+
+static bool valid_ep(uint16_t ep) {
+    return ep==0 || ep==0x80 || (u.configured && (ep==1 || ep==0x81 || ep==0x82));
+}
+
 static void handle_setup_packet(const UsbSetup *req) {
     ep0_tx_left=0;
     ep0_tx_ptr=NULL;
+    u.ep0_zlp=u.coding_received=false;
     u.last_setup = *req;
     u.ep0_expect_out_data = false;
 
     if ((req->bmRequestType & 0x60u) == 0x00u) {
         switch (req->bRequest) {
+        case 0: // GET_STATUS
+            if (req->wLength!=2 || req->wValue) break;
+            u.ep0_buf[0]=u.ep0_buf[1]=0;
+            if (req->bmRequestType==0x82 && valid_ep(req->wIndex))
+                u.ep0_buf[0]=halted(req->wIndex,false);
+            else if (!(req->bmRequestType==0x80 && !req->wIndex) &&
+                     !(req->bmRequestType==0x81 && u.configured && req->wIndex<2)) break;
+            ll_ep0_tx(u.ep0_buf,2);
+            return;
+        case 1: // CLEAR_FEATURE ENDPOINT_HALT
+            if (req->bmRequestType!=2 || req->wLength || req->wValue ||
+                !valid_ep(req->wIndex) || !(req->wIndex&15)) break;
+            halted(req->wIndex,true);
+            ll_ep0_tx(NULL,0);
+            return;
         case 0x05u: /* SET_ADDRESS */
             u.dev_addr = (uint8_t)(req->wValue & 0x7Fu);
             ll_set_address(u.dev_addr);
@@ -213,8 +249,7 @@ static void handle_setup_packet(const UsbSetup *req) {
                 else if (didx == 3u) { ptr = str_ser; len = sizeof str_ser; }
             }
             if (ptr) {
-                if (len > req->wLength) len = req->wLength;
-                ll_ep0_tx(ptr, len);
+                control_in(ptr,len);
                 return;
             }
             break;
@@ -237,6 +272,17 @@ static void handle_setup_packet(const UsbSetup *req) {
             }
             ll_ep0_tx(NULL, 0u);
             return;
+        case 0x0au: // GET_INTERFACE
+            if (!u.configured || req->bmRequestType!=0x81 || req->wIndex>1 ||
+                req->wValue || req->wLength!=1) break;
+            u.ep0_buf[0]=0;
+            ll_ep0_tx(u.ep0_buf,1);
+            return;
+        case 0x0bu: // only alternate setting zero
+            if (!u.configured || req->bmRequestType!=1 || req->wIndex>1 ||
+                req->wValue || req->wLength) break;
+            ll_ep0_tx(NULL,0);
+            return;
         case 0x08u: /* GET_CONFIGURATION */
             u.ep0_buf[0] = u.config_val;
             ll_ep0_tx(u.ep0_buf, 1u);
@@ -247,7 +293,7 @@ static void handle_setup_packet(const UsbSetup *req) {
     } else if ((req->bmRequestType & 0x60u) == 0x20u) {
         switch (req->bRequest) {
         case 0x20u: /* SET_LINE_CODING */
-            if (req->wLength == 7u) {
+            if (req->bmRequestType==0x21 && !req->wIndex && req->wLength == 7u) {
                 u.ep0_expect_out_data = true;
                 return;
             }
@@ -302,6 +348,7 @@ void usb_init(void) {
 
 static void poll_locked(void) {
     bool vbus = ll_vbus_active();
+    if (vbus!=u.vbus_present) link_set(vbus);
     if (!vbus) {
         if (u.vbus_present || u.configured) {
             reset_session_state();
@@ -362,6 +409,7 @@ static uint16_t write_locked(const uint8_t *src, uint16_t n) {
     return count;
 }
 
+bool usb_online(void) { return hw_ready && u.configured && u.vbus_present && !u.suspended; }
 bool usb_ready(void) { return hw_ready; }
 
 void usb_poll(void) {
@@ -456,7 +504,11 @@ static void ll_init_hw(void) {
     USB_GUSBCS = BIT(30) | BIT(6) | (5u << 10);
     USB_PWRCLKCTL = 0u;
     USB_DCFG = 0x3u; /* Full speed */
-    USB_GCCFG = BIT(16) | BIT(19); /* PWRON + VBUSBCEN */
+#ifdef PIXEL_GPIO_VBUS
+    USB_GCCFG=BIT(16)|BIT(21);
+#else
+    USB_GCCFG=BIT(16)|BIT(19);
+#endif
 
     /* 320-word FIFO allocation: RX=128, EP0=32, EP1=128, EP2=32 */
     USB_GRFLEN = 128u;
@@ -479,13 +531,35 @@ static void ll_init_hw(void) {
     USB_GINTF = 0xFFFFFFFFu;
     USB_GINTEN = BIT(12) | BIT(13) | BIT(4) | BIT(18) | BIT(19) | BIT(11) | BIT(31);
     USB_GAHBCS = BIT(0); /* GINTEN */
-    USB_DCTL &= ~BIT(1); /* Clear SDIS to connect */
+    link_set(ll_vbus_active());
 
     NVIC_EnableIRQ(USBFS_IRQn);
 }
 
+static void link_set(bool connected) {
+    if (connected) USB_DCTL &= ~BIT(1);
+    else USB_DCTL |= BIT(1);
+}
+static bool halted(uint8_t ep,bool clear) {
+    unsigned i=ep&15u;
+    volatile uint32_t *ctl=(ep&128u) ? &USB_DIEPCTL(i) : &USB_DOEPCTL(i);
+    bool was=(*ctl&BIT(21))!=0;
+    if (clear) {
+        *ctl=(*ctl&~BIT(21))|BIT(28); // DATA0
+        if (ep==1 && rx_free()>=USB_BULK_MPS) {
+            ll_ep1_rx_arm();
+            u.rx_armed=true;
+        }
+    }
+    return was;
+}
+
 static bool ll_vbus_active(void) {
+#ifdef PIXEL_GPIO_VBUS
     return (GPIO_ISTAT(GPIOA) & GPIO_ISTAT_ISTAT9) != 0u;
+#else
+    return (USB_REG(0)&BIT(19))!=0; // GOTGCS.BSV
+#endif
 }
 
 static void ll_set_address(uint8_t addr) {
@@ -573,10 +647,9 @@ void USBFS_IRQHandler(void) {
             uint8_t tmp[64];
             uint16_t n = bcnt > 64u ? 64u : bcnt;
             if (n) read_fifo(tmp, n);
-            if (ep == 0u && u.ep0_expect_out_data && n >= 7u) {
-                memcpy(u.line_coding, tmp, 7u);
-                u.ep0_expect_out_data = false;
-                ll_ep0_tx(NULL, 0u);
+            if (ep == 0u && u.ep0_expect_out_data && bcnt==7u) {
+                memcpy(u.coding,tmp,7);
+                u.coding_received=true;
             } else if (ep == 1u) {
                 if (n) rx_push(tmp, n);
             }
@@ -592,6 +665,9 @@ void USBFS_IRQHandler(void) {
             USB_DIEPINTF(0u) = epint;
             if ((epint & BIT(0)) && ep0_tx_left > 0u) {
                 ll_ep0_tx(ep0_tx_ptr, ep0_tx_left);
+            } else if ((epint&BIT(0)) && u.ep0_zlp) {
+                u.ep0_zlp=false;
+                ll_ep0_tx(NULL,0);
             }
         }
         if (daint & BIT(1)) {
@@ -606,6 +682,13 @@ void USBFS_IRQHandler(void) {
             uint32_t epint = USB_DOEPINTF(0u);
             USB_DOEPINTF(0u) = epint;
             if (epint & BIT(3)) handle_setup_packet(&u.last_setup);
+            else if ((epint&BIT(0)) && u.ep0_expect_out_data) {
+                u.ep0_expect_out_data=false;
+                if (u.coding_received) {
+                    memcpy(u.line_coding,u.coding,7);
+                    ll_ep0_tx(NULL,0);
+                } else ll_ep0_stall();
+            }
             USB_DOEPLEN(0u) = (1u << 29) | (1u << 19) | 64u;
             USB_DOEPCTL(0u) |= BIT(31) | BIT(26);
         }

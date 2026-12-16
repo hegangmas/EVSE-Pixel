@@ -23,6 +23,7 @@ typedef enum {
     INIT_UNLOCK_PG3,
     INIT_SELECT_PG3,
     INIT_CONFIG_OFF,
+    INIT_GHOST,
     INIT_READY
 } InitState;
 
@@ -52,6 +53,18 @@ static struct {
     uint8_t ctrl_buf[25];
     uint8_t pwm_buf[193];
 } s;
+
+static bool deghost=true;
+static unsigned scan_step;
+static bool scanning;
+void led_deghost(bool enable) { deghost=enable; }
+
+bool led_recover(void) {
+    board_led_enable(false);
+    scanning=false;
+    memset(&s,0,sizeof s);
+    return bus_recover();
+}
 
 static void reset_tx(void) {
     s.tx_state = TX_IDLE;
@@ -110,6 +123,10 @@ static Result advance_init(void) {
         s.ctrl_buf[1] = 0x00u;
         s.ctrl_buf[2] = 0x00u;
         return start_write(s.ctrl_buf, 3u);
+    case INIT_GHOST:
+        s.ctrl_buf[0]=0x0f;
+        s.ctrl_buf[1]=s.ctrl_buf[2]=deghost ? 7 : 0;
+        return start_write(s.ctrl_buf,3);
     case INIT_READY:
         return OK;
     }
@@ -273,4 +290,64 @@ Result led_poll(void) {
         return FAULT;
     }
     return BUSY;
+}
+
+// Exclusive while the application is OFF. PG0 bitmap order follows PG1 PWM.
+Result led_scan(uint32_t now,uint8_t flags[48]) {
+    static uint32_t started,triggered;
+    static bool pending;
+    static const uint8_t commands[][2]={
+        {0xfe,0xc5},{0xfd,3},{0,1},{0,5},
+        {0xfe,0xc5},{0xfd,0}
+    };
+    if (!scanning) {
+        if (!s.initialized || s.tx_state!=TX_IDLE) return FAULT;
+        scanning=true;
+        started=now;
+        scan_step=0;
+        pending=false;
+        memset(flags,0,48);
+    }
+    if (now-started>=150) goto fail;
+    Result r;
+    if (scan_step==0) {
+        static uint8_t probe[192];
+        memset(probe,255,sizeof probe);
+        r=led_submit(probe,1);
+        if (r==FAULT) goto fail;
+        if (r==OK) scan_step++;
+        return BUSY;
+    }
+    if (scan_step==1) {
+        r=led_poll();
+        if (r==FAULT) goto fail;
+        if (r==BUSY) return BUSY;
+        scan_step++;
+    }
+    if (pending) {
+        r=bus_poll();
+        if (r==FAULT) goto fail;
+        if (r==BUSY) return BUSY;
+        pending=false;
+        if (scan_step==5) triggered=now;
+        scan_step++;
+    }
+    // Wait at least two complete scan cycles before reading the first bit.
+    if (scan_step==6 && now-triggered<5) return BUSY;
+    if (scan_step<8)
+        r=bus_write(IS31_ADDR7,commands[scan_step-2],2);
+    else if (scan_step<56)
+        r=bus_read_reg(IS31_ADDR7,0x18+scan_step-8,&flags[scan_step-8]);
+    else {
+        led_disable();
+        scanning=false;
+        return OK;
+    }
+    if (r==FAULT) goto fail;
+    pending=r==OK;
+    return BUSY;
+fail:
+    led_disable();
+    scanning=false;
+    return FAULT;
 }

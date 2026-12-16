@@ -2,6 +2,15 @@
 #include <string.h>
 #include "ports.h"
 
+static unsigned retries;
+static bool recover_ok;
+bool led_recover(void) { retries++; return recover_ok; }
+void led_deghost(bool enabled) { (void)enabled; }
+Result led_scan(uint32_t now,uint8_t flags[48]) {
+    (void)now;
+    flags[0]=1;
+    return OK;
+}
 static unsigned usb,disabled,calls;
 static const uint8_t *inflight;
 static uint8_t snapshot[192],current;
@@ -43,7 +52,7 @@ int main(void) {
     assert(s.slots==3600 && s.submitted==3600 && s.completed==3599);
     assert(!s.dropped && !s.errors && calls==3600 && usb==60001);
     app_tick(t+60001);
-    assert(app_stats().completed==3600 && snapshot[0]==128);
+    assert(app_stats().completed==3600 && snapshot[0]==255 && current==16);
     start(0);
     app_tick(17);
     assert(!current && !snapshot[0]);
@@ -87,4 +96,43 @@ int main(void) {
         app_tick(i*20);
     }
     assert(calls==3604);
+    start(0);
+    initialization=FAULT;
+    app_tick(0);
+    app_tick(249);
+    assert(!retries);
+    app_tick(250); app_tick(750); app_tick(1750); app_tick(3750); app_tick(9999);
+    assert(retries==4 && app_stats().errors==5);
+    start(0);
+    initialization=FAULT;
+    app_tick(0);
+    recover_ok=true;
+    initialization=OK;
+    app_tick(250);
+    app_tick(251);
+    assert(app_scan()==OK && app_frame(&frame,251)==BUSY);
+    app_tick(252);
+    uint8_t bits[48];
+    assert(app_diagnostics(bits)==2 && bits[0]==1);
+    app_tick(253);
+    assert(app_calibrate((Calibration){22,{50,100,100},0})==OK);
+    assert(app_calibrate((Calibration){31,{50,100,100},0})==FAULT);
+    memset(&frame,128,sizeof frame);
+    assert(app_frame(&frame,254)==OK && app_brightness(10)==OK);
+    app_tick(270);
+    assert(current==4 && snapshot[0]==22 && snapshot[16]==45);
+    app_disconnect();
+    app_tick(300);
+    assert(!current && !snapshot[0]);
+    start(0);
+    memset(&frame,255,sizeof frame);
+    assert(app_frame(&frame,0)==OK);
+    for (unsigned b=1;b<=100;b++) {
+        assert(app_brightness(b)==OK);
+        app_tick(17*b);
+        assert(current>0 && current<=32);
+        int error=current*snapshot[0]*100-32*255*(int)b;
+        assert(error>=-1600 && error<=1600);
+        assert(app_frame(&frame,17*b)==OK);
+    }
 }
