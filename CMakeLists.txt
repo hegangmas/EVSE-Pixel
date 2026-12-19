@@ -38,6 +38,14 @@ if(CMAKE_CROSSCOMPILING)
   target_link_options(bench.elf PRIVATE -nostdlib "-T${ld}" -Wl,-Map=bench.map)
   set_property(TARGET bench.elf PROPERTY LINK_DEPENDS "${ld}")
   add_custom_command(TARGET bench.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary bench.elf bench.bin)
+  add_executable(matrix.elf firmware/startup/reset.c firmware/application/main.c
+    firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c
+    firmware/application/bench.c firmware/effects/matrix.c firmware/services/scheduler/app.c)
+  target_compile_definitions(matrix.elf PRIVATE PIXEL_INTEGRATED PIXEL_BOOT_MATRIX)
+  target_link_libraries(matrix.elf PRIVATE board render c gcc)
+  target_link_options(matrix.elf PRIVATE -nostdlib "-T${ld}" -Wl,-Map=matrix.map)
+  set_property(TARGET matrix.elf PROPERTY LINK_DEPENDS "${ld}")
+  add_custom_command(TARGET matrix.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary matrix.elf matrix.bin)
   add_executable(link_check.elf firmware/startup/reset.c firmware/application/main.c
     firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c tests/G/link_only.c)
   target_compile_definitions(link_check.elf PRIVATE PIXEL_INTEGRATED)

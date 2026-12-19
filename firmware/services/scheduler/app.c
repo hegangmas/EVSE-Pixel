@@ -26,7 +26,14 @@ static struct {
 void app_init(const AppPorts *ports, uint32_t now) {
     memset(&app,0,sizeof app);
     app.io=*ports;
+#ifdef PIXEL_BOOT_MATRIX
+    app.cal=(Calibration){22,{100,100,100},1};
+    app.mode=PLUG;
+    app.brightness=100;
+    app.start=now;
+#else
     app.cal=(Calibration){10,{100,100,100},1};
+#endif
     app.last=app.init_at=now;
     app.io.disable();
 }
