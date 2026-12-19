@@ -37,7 +37,9 @@ _Static_assert(USB_VID>0 && USB_VID<65535 && USB_PID>0 && USB_PID<=65535, "inval
 #endif
 _Static_assert(USB_MAX_MA>=2 && USB_MAX_MA<=500 && USB_MAX_MA%2==0, "USB 2.0 power units");
 
-#define USB_RING_SIZE 512u
+#ifndef USB_RING_SIZE
+#define USB_RING_SIZE 4096u
+#endif
 #define USB_RING_MASK (USB_RING_SIZE - 1u)
 #define USB_EP0_MPS 64u
 #define USB_BULK_MPS 64u
@@ -96,10 +98,13 @@ static uint16_t tx_free(void) {
 static void rx_push(const uint8_t *data, uint16_t len) {
     uint16_t avail = rx_free();
     if (len > avail) len = avail;
-    for (uint16_t i = 0; i < len; ++i) {
-        u.rx_ring[u.rx_head & USB_RING_MASK] = data[i];
-        u.rx_head = (uint16_t)(u.rx_head + 1u);
-    }
+    if (!len) return;
+    uint16_t head = u.rx_head & USB_RING_MASK;
+    uint16_t first = USB_RING_SIZE - head;
+    if (first > len) first = len;
+    memcpy(u.rx_ring + head, data, first);
+    if (len > first) memcpy(u.rx_ring, data + first, len - first);
+    u.rx_head = (uint16_t)(u.rx_head + len);
 }
 
 static void reset_session_state(void) {
@@ -195,6 +200,7 @@ static void ll_ep0_stall(void);
 static void ll_ep_configure_data(bool enable);
 static void ll_ep1_tx(const uint8_t *data, uint16_t len);
 static void ll_ep1_rx_arm(void);
+static bool ll_ep1_rx_armed(void);
 
 static void control_in(const uint8_t *data,uint16_t size) {
     uint16_t limit=u.last_setup.wLength;
@@ -313,6 +319,27 @@ static void handle_setup_packet(const UsbSetup *req) {
     ll_ep0_stall();
 }
 
+static void kick_ep1_tx(void) {
+    if (!u.configured || u.suspended || u.tx_in_flight) return;
+    uint16_t avail = tx_used();
+    if (avail > 0u) {
+        uint16_t chunk = avail > USB_BULK_MPS ? USB_BULK_MPS : avail;
+        uint16_t tail = u.tx_tail & USB_RING_MASK;
+        uint16_t first = USB_RING_SIZE - tail;
+        if (first > chunk) first = chunk;
+        memcpy(u.ep1_in_buf, u.tx_ring + tail, first);
+        if (chunk > first) memcpy(u.ep1_in_buf + first, u.tx_ring, chunk - first);
+        u.tx_tail = (uint16_t)(u.tx_tail + chunk);
+        u.tx_in_flight = true;
+        u.need_zlp = (chunk == USB_BULK_MPS && tx_used() == 0u);
+        ll_ep1_tx(u.ep1_in_buf, chunk);
+    } else if (u.need_zlp) {
+        u.tx_in_flight = true;
+        u.need_zlp = false;
+        ll_ep1_tx(u.ep1_in_buf, 0u);
+    }
+}
+
 static void on_ep1_in_complete(void) {
     u.tx_in_flight = false;
 }
@@ -361,28 +388,12 @@ static void poll_locked(void) {
 
     if (!u.configured || u.suspended) return;
 
-    if (!u.rx_armed && rx_free() >= USB_BULK_MPS) {
+    if (!ll_ep1_rx_armed() && rx_free() >= USB_BULK_MPS) {
         ll_ep1_rx_arm();
         u.rx_armed = true;
     }
 
-    if (!u.tx_in_flight) {
-        uint16_t avail = tx_used();
-        if (avail > 0u) {
-            uint16_t chunk = avail > USB_BULK_MPS ? USB_BULK_MPS : avail;
-            for (uint16_t i = 0; i < chunk; ++i) {
-                u.ep1_in_buf[i] = u.tx_ring[u.tx_tail & USB_RING_MASK];
-                u.tx_tail = (uint16_t)(u.tx_tail + 1u);
-            }
-            u.tx_in_flight = true;
-            u.need_zlp = (chunk == USB_BULK_MPS && tx_used() == 0u);
-            ll_ep1_tx(u.ep1_in_buf, chunk);
-        } else if (u.need_zlp) {
-            u.tx_in_flight = true;
-            u.need_zlp = false;
-            ll_ep1_tx(u.ep1_in_buf, 0u);
-        }
-    }
+    kick_ep1_tx();
 }
 
 static uint16_t read_locked(uint8_t *dst, uint16_t capacity) {
@@ -390,10 +401,12 @@ static uint16_t read_locked(uint8_t *dst, uint16_t capacity) {
     uint16_t avail = rx_used();
     if (!avail) return 0u;
     uint16_t count = avail < capacity ? avail : capacity;
-    for (uint16_t i = 0; i < count; ++i) {
-        dst[i] = u.rx_ring[u.rx_tail & USB_RING_MASK];
-        u.rx_tail = (uint16_t)(u.rx_tail + 1u);
-    }
+    uint16_t tail = u.rx_tail & USB_RING_MASK;
+    uint16_t first = USB_RING_SIZE - tail;
+    if (first > count) first = count;
+    memcpy(dst, u.rx_ring + tail, first);
+    if (count > first) memcpy(dst + first, u.rx_ring, count - first);
+    u.rx_tail = (uint16_t)(u.rx_tail + count);
     return count;
 }
 
@@ -402,10 +415,12 @@ static uint16_t write_locked(const uint8_t *src, uint16_t n) {
     uint16_t space = tx_free();
     if (!space) return 0u;
     uint16_t count = n < space ? n : space;
-    for (uint16_t i = 0; i < count; ++i) {
-        u.tx_ring[u.tx_head & USB_RING_MASK] = src[i];
-        u.tx_head = (uint16_t)(u.tx_head + 1u);
-    }
+    uint16_t head = u.tx_head & USB_RING_MASK;
+    uint16_t first = USB_RING_SIZE - head;
+    if (first > count) first = count;
+    memcpy(u.tx_ring + head, src, first);
+    if (count > first) memcpy(u.tx_ring, src + first, count - first);
+    u.tx_head = (uint16_t)(u.tx_head + count);
     return count;
 }
 
@@ -465,25 +480,30 @@ uint16_t usb_write(const uint8_t *src, uint16_t len) {
 
 
 static void write_fifo(uint8_t ep, const uint8_t *src, uint16_t len) {
-    uint32_t words = (len + 3u) / 4u;
-    for (uint32_t w = 0; w < words; ++w) {
+    uint32_t full = len >> 2;
+    for (uint32_t w = 0; w < full; ++w) {
+        uint32_t val;
+        memcpy(&val, src + (w << 2), 4u);
+        USB_FIFO(ep) = val;
+    }
+    uint32_t rem = len & 3u;
+    if (rem) {
         uint32_t val = 0u;
-        for (uint32_t b = 0; b < 4u; ++b) {
-            uint32_t idx = w * 4u + b;
-            if (idx < len) val |= ((uint32_t)src[idx]) << (8u * b);
-        }
+        memcpy(&val, src + (full << 2), rem);
         USB_FIFO(ep) = val;
     }
 }
 
 static void read_fifo(uint8_t *dst, uint16_t len) {
-    uint32_t words = (len + 3u) / 4u;
-    for (uint32_t w = 0; w < words; ++w) {
+    uint32_t full = len >> 2;
+    for (uint32_t w = 0; w < full; ++w) {
         uint32_t val = USB_FIFO(0u);
-        for (uint32_t b = 0; b < 4u; ++b) {
-            uint32_t idx = w * 4u + b;
-            if (idx < len) dst[idx] = (uint8_t)(val >> (8u * b));
-        }
+        memcpy(dst + (w << 2), &val, 4u);
+    }
+    uint32_t rem = len & 3u;
+    if (rem) {
+        uint32_t val = USB_FIFO(0u);
+        memcpy(dst + (full << 2), &val, rem);
     }
 }
 
@@ -599,6 +619,12 @@ static void ll_ep1_tx(const uint8_t *data, uint16_t len) {
     USB_DIEPLEN(1u) = (1u << 19) | len;
     USB_DIEPCTL(1u) |= BIT(31) | BIT(26);
     if (len > 0u) write_fifo(1u, data, len);
+}
+
+static bool ll_ep1_rx_armed(void) {
+    /* True if EP1 OUT is enabled, RX FIFO has unread entries, or OUT TF IRQ is pending. */
+    return ((USB_DOEPCTL(1u) & BIT(31)) != 0u) || ((USB_GINTF & BIT(4)) != 0u) ||
+           ((USB_DOEPINTF(1u) & BIT(0)) != 0u);
 }
 
 static void ll_ep1_rx_arm(void) {

@@ -19,7 +19,7 @@ static bool mock_ep0_stalled;
 static uint16_t mock_ep0_tx_len;
 static uint8_t mock_ep0_tx_buf[128];
 
-static uint8_t host_rx_stream[2048];
+static uint8_t host_rx_stream[USB_RING_SIZE * 2u];
 static uint16_t host_rx_len;
 static unsigned zlp_count;
 static unsigned rx_arm_count;
@@ -60,6 +60,10 @@ static void ll_ep1_tx(const uint8_t *data, uint16_t len) {
         memcpy(&host_rx_stream[host_rx_len], data, len);
         host_rx_len = (uint16_t)(host_rx_len + len);
     }
+}
+
+static bool ll_ep1_rx_armed(void) {
+    return u.rx_armed;
 }
 
 static void ll_ep1_rx_arm(void) {
@@ -166,24 +170,28 @@ int main(void) {
     }
 
     /* 3. Partial write when TX ring nearly full */
-    memset(buf, 0x5Au, 500u);
-    assert(usb_write(buf, 500u) == 500u);
-    assert(usb_write(buf, 64u) == 12u);
-    assert(usb_write(buf, 1u) == 0u);
+    static uint8_t big[USB_RING_SIZE];
+    unsigned prefill = USB_RING_SIZE - 12u;
+    memset(big, 0x5Au, sizeof big);
+    assert(usb_write(big, (uint16_t)prefill) == prefill);
+    assert(usb_write(big, 64u) == 12u);
+    assert(usb_write(big, 1u) == 0u);
     host_rx_len = 0;
     pump_tx();
-    assert(host_rx_len == 512u);
+    assert(host_rx_len == USB_RING_SIZE);
 
     /* 4. RX endpoint backpressure (< 64B free -> not re-armed until usb_read + usb_poll) */
-    for (unsigned k = 0; k < 7u; ++k) on_ep1_out_data(buf, 64u); /* 448 bytes used, 64 free */
+    unsigned full_chunks = (USB_RING_SIZE - 64u) / 64u;
+    for (unsigned k = 0; k < full_chunks; ++k) on_ep1_out_data(buf, 64u); /* 64B free */
     assert(u.rx_armed);
-    on_ep1_out_data(buf, 16u); /* 464 used, 48 free < 64 -> NAK backpressure */
+    on_ep1_out_data(buf, 16u); /* 48B free < 64 -> NAK backpressure */
     assert(!u.rx_armed);
-    assert(usb_read(buf, 64u) == 64u); /* now 400 used, 112 free >= 64 */
+    assert(usb_read(buf, 64u) == 64u); /* now 112B free >= 64 */
     unsigned prev_arms = rx_arm_count;
     usb_poll();
     assert(u.rx_armed && rx_arm_count == prev_arms + 1u);
-    assert(usb_read(buf, sizeof buf) == 400u);
+    unsigned remain = USB_RING_SIZE - 112u;
+    assert(usb_read(big, (uint16_t)sizeof big) == remain);
 
     /* 5. Disconnect & reconnect flushes stale buffers */
     assert(usb_write((const uint8_t *)"stale", 5u) == 5u);

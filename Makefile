@@ -22,32 +22,32 @@ test: sim
 	@set -e; python -m pytest -q tests
 check: doctor build test
 	@set -e; python tools/verify.py
-	@set -e; python tests/G/check_release.py
+	@set -e; python tests/app_ota/check_release.py
 
 .PHONY: board-check probe
 board-check:
-	@set -e; sh tests/A/run.sh
+	@set -e; sh tests/bsp/run.sh
 probe:
 	@set -e; python tools/flash/swd.py
 check: board-check
 
 .PHONY: bc-check
 bc-check:
-	@set -e; sh tests/B/run.sh
-	@set -e; sh tests/C/run.sh
+	@set -e; sh tests/is31/run.sh
+	@set -e; sh tests/usb/run.sh
 check: bc-check
 
 .PHONY: ota-check
 ota-check:
 	@set -e; mkdir -p build/ota
-	@set -e; cc -std=c11 -Wall -Wextra -Werror -DOTA_MOCK_HW -Ishared -Ifirmware/services/ota firmware/services/ota/ota.c tests/G/test_ota.c -o build/ota/test_ota
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -DOTA_MOCK_HW -Ishared -Ifirmware/services/ota firmware/services/ota/ota.c tests/app_ota/test_ota.c -o build/ota/test_ota
 	@set -e; build/ota/test_ota
-	@set -e; cc -std=c11 -Wall -Wextra -Werror -DBOOT_MOCK_HW -Ishared tests/G/test_boot.c -o build/ota/test_boot
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -DBOOT_MOCK_HW -Ishared tests/app_ota/test_boot.c -o build/ota/test_boot
 	@set -e; build/ota/test_boot
-	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ishared -Ifirmware/effects firmware/effects/matrix.c tests/E/test_matrix.c -o build/ota/test_matrix
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ishared -Ifirmware/effects firmware/effects/matrix.c tests/effects/test_matrix.c -o build/ota/test_matrix
 	@set -e; build/ota/test_matrix
-	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ifirmware/services/scheduler tests/G/rgb3_vectors.c -o build/ota/rgb3_vectors
-	@set -e; python tests/G/check_rgb3.py
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ifirmware/services/scheduler tests/app_ota/rgb3_vectors.c -o build/ota/rgb3_vectors
+	@set -e; python tests/app_ota/check_rgb3.py
 check: ota-check release
 
 .PHONY: release

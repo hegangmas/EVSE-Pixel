@@ -1,4 +1,4 @@
-"""Verify compiled rgb3_vectors binary against tests/G/reva_rgb3.npy (<= 1 PWM code)."""
+"""Verify compiled rgb3_vectors binary against tests/app_ota/reva_rgb3.npy (<= 1 PWM code)."""
 import ast
 import math
 import struct
@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-NPY_PATH = ROOT / "tests/G/reva_rgb3.npy"
+NPY_PATH = ROOT / "tests/app_ota/reva_rgb3.npy"
 VEC_EXE = ROOT / "build/ota/rgb3_vectors"
 
 

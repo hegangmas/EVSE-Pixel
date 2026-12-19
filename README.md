@@ -4,7 +4,7 @@
 
 |我要做什么|入口|
 |---|---|
-|分派工作|[10 份任务书](tasks/README.md) · [开发约定](AGENTS.md)|
+|分派工作|[10 份任务书](docs/archive/tasks/README.md) · [开发约定](AGENTS.md)|
 |看硬件|[投板资料与来源](docs/hardware/README.md) · [原理图工程](docs/hardware/RevA/RevA.epro2) · [按网络标注的连接图](docs/hardware/RevA/schematic.pdf)|
 |写程序|[架构](docs/architecture.md) · [协议](docs/protocol/v1.md) · [接口](shared/ports.h)|
 |接收样板|[上电与验收](docs/bringup.md) · [测量记录](docs/measurements/template.csv)|

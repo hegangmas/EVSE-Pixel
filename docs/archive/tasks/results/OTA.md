@@ -17,11 +17,11 @@
 
 ## 二次复核 4 项问题修复说明
 
-1. **回退模式严格拒绝 `0x08004000` 应用**：[tools/flash/dfu.py](../../tools/flash/dfu.py) 的 `legacy=True` 现强制要求 `0x08000200 <= pc < 0x08004000`，已拒绝 `matrix.bin`、`fireplace.bin`、`bench.bin`；仅放行旧版裸 `v0.3.0`。
-2. **首装及救援自动备份并清除 `0x0803C000` 残留 `PENDING`**：[tools/flash/dfu.py](../../tools/flash/dfu.py) 在非 legacy 写入前读取并备份 `meta_before.bin`；若非全 `0xFF` 则擦写 `0x0803C000` 并回读断言 `meta_after.bin == 0xFF * 2048`，失败即中止，避免旧暂存包覆盖新装应用。不接触选项字节。
-3. **跨重启持久 `INSTALLING` 状态防半擦写跳转**：[shared/flash_layout.h](../../shared/flash_layout.h) 与 [firmware/bootloader/boot.c](../../firmware/bootloader/boot.c) 在擦除 App 第 0 页前先通过 NOR `1→0` 将 `flags` 置为 `OTA_FLAG_INSTALLING`（`header_crc32` 不覆盖可变 `flags` 字）。下次重启若仍为 `INSTALLING` 且暂存损坏，返回 `BOOT_RECOVERY_TRAP`（绝不跳转半擦写 App）；若清 `Meta` 擦页与备用 `0` 写同时失败，同样返回 `BOOT_RECOVERY_TRAP`。
-4. **OTA 能力标记与发布包清单校验**：[firmware/services/ota/ota.c](../../firmware/services/ota/ota.c) 内置 16 B `ota_cap_tag`（`PXOT`/`REVA`/`0x08004000`/`0x1000`）；[tools/ota.py](../../tools/ota.py) 强制校验该标记并支持 `--manifest` 核对板型、类型、基址、完整长度、SHA-256 与 CRC32，校验与发送共用同一份内存数据，已拒绝 `pixel.bin` 与截断镜像 `matrix.bin[:2048]`。
-5. **RGB3 可选公共入口**：[firmware/services/scheduler/rgb3.h](../../firmware/services/scheduler/rgb3.h) 新增可选 `rgb3_apply_buffer()`（无时间抖动），仍仅 `PIXEL_BOOT_MATRIX` 的 `PLUG` 路径启用。
+1. **回退模式严格拒绝 `0x08004000` 应用**：[tools/flash/dfu.py](../../../../tools/flash/dfu.py) 的 `legacy=True` 现强制要求 `0x08000200 <= pc < 0x08004000`，已拒绝 `matrix.bin`、`fireplace.bin`、`bench.bin`；仅放行旧版裸 `v0.3.0`。
+2. **首装及救援自动备份并清除 `0x0803C000` 残留 `PENDING`**：[tools/flash/dfu.py](../../../../tools/flash/dfu.py) 在非 legacy 写入前读取并备份 `meta_before.bin`；若非全 `0xFF` 则擦写 `0x0803C000` 并回读断言 `meta_after.bin == 0xFF * 2048`，失败即中止，避免旧暂存包覆盖新装应用。不接触选项字节。
+3. **跨重启持久 `INSTALLING` 状态防半擦写跳转**：[shared/flash_layout.h](../../../../shared/flash_layout.h) 与 [firmware/bootloader/boot.c](../../../../firmware/bootloader/boot.c) 在擦除 App 第 0 页前先通过 NOR `1→0` 将 `flags` 置为 `OTA_FLAG_INSTALLING`（`header_crc32` 不覆盖可变 `flags` 字）。下次重启若仍为 `INSTALLING` 且暂存损坏，返回 `BOOT_RECOVERY_TRAP`（绝不跳转半擦写 App）；若清 `Meta` 擦页与备用 `0` 写同时失败，同样返回 `BOOT_RECOVERY_TRAP`。
+4. **OTA 能力标记与发布包清单校验**：[firmware/services/ota/ota.c](../../../../firmware/services/ota/ota.c) 内置 16 B `ota_cap_tag`（`PXOT`/`REVA`/`0x08004000`/`0x1000`）；[tools/ota.py](../../../../tools/ota.py) 强制校验该标记并支持 `--manifest` 核对板型、类型、基址、完整长度、SHA-256 与 CRC32，校验与发送共用同一份内存数据，已拒绝 `pixel.bin` 与截断镜像 `matrix.bin[:2048]`。
+5. **RGB3 可选公共入口**：[firmware/services/scheduler/rgb3.h](../../../../firmware/services/scheduler/rgb3.h) 新增可选 `rgb3_apply_buffer()`（无时间抖动），仍仅 `PIXEL_BOOT_MATRIX` 的 `PLUG` 路径启用。
 
 ## 产物清单与 SHA-256（本次构建实测值）
 

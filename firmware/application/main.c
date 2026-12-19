@@ -1,5 +1,9 @@
 #include "board.h"
 
+#ifdef PIXEL_USB_BENCH
+#include "../services/usb/usb_bench.h"
+#endif
+
 #ifdef PIXEL_INTEGRATED
 static void service_usb(void) {
     static bool online;
@@ -11,6 +15,12 @@ static void service_usb(void) {
         return;
     }
     online=true;
+#ifdef PIXEL_USB_BENCH
+    if (usb_bench_active()) {
+        usb_bench_poll();
+        return;
+    }
+#endif
     uint16_t n=usb_read(packet,sizeof packet);
     if (n) protocol_feed(packet,n);
     protocol_poll();
@@ -25,7 +35,15 @@ int main(void) {
         usb_init();
         if (!usb_ready()) { for (;;) __asm__ volatile("wfi"); }
         app_init(&ports,board_ms());
-        for (;;) app_tick(board_ms());
+        for (;;) {
+#ifdef PIXEL_USB_BENCH
+            if (usb_bench_skip_sched()) {
+                usb_bench_poll();
+                continue;
+            }
+#endif
+            app_tick(board_ms());
+        }
     }
 #endif
     // Missing modules or clock failure: PB0 remains low.

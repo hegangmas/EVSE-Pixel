@@ -1,7 +1,7 @@
 """Check offline build artifacts and local documentation links."""
 import re,struct
 from pathlib import Path
-for base in (Path('.'),Path('tasks'),Path('docs'),Path('third_party')):
+for base in (Path('.'),Path('docs'),Path('third_party')):
     for p in (base.glob('*.md') if base==Path('.') else base.rglob('*.md')):
         for link in re.findall(r'\]\(([^)]+)\)',p.read_text()):
             if '://' not in link:

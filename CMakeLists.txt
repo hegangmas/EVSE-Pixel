@@ -17,7 +17,7 @@ if(CMAKE_CROSSCOMPILING)
   if(USB_PRODUCTION)
     add_compile_definitions(USB_PRODUCTION)
   endif()
-  foreach(setting USB_VID USB_PID USB_MAX_MA)
+  foreach(setting USB_VID USB_PID USB_MAX_MA PIXEL_SYSCLK_MHZ)
     if(DEFINED ${setting})
       add_compile_definitions(${setting}=${${setting}})
     endif()
@@ -38,32 +38,31 @@ if(CMAKE_CROSSCOMPILING)
   set_property(TARGET bootloader.elf PROPERTY LINK_DEPENDS "${boot_ld}")
   target_link_options(bootloader.elf PRIVATE -nostdlib "-T${boot_ld}" -Wl,-Map=bootloader.map)
   add_custom_command(TARGET bootloader.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary bootloader.elf bootloader.bin)
-  add_executable(bench.elf firmware/startup/reset.c firmware/application/main.c
-    firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c firmware/services/ota/ota.c
-    firmware/application/bench.c)
-  target_compile_definitions(bench.elf PRIVATE PIXEL_INTEGRATED)
-  target_link_libraries(bench.elf PRIVATE board scheduler render c gcc)
-  target_link_options(bench.elf PRIVATE -nostdlib "-T${ld}" -Wl,-Map=bench.map)
-  set_property(TARGET bench.elf PROPERTY LINK_DEPENDS "${ld}")
-  add_custom_command(TARGET bench.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary bench.elf bench.bin)
-  add_executable(matrix.elf firmware/startup/reset.c firmware/application/main.c
-    firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c firmware/services/ota/ota.c
-    firmware/application/bench.c firmware/effects/matrix.c firmware/services/scheduler/app.c)
-  target_compile_definitions(matrix.elf PRIVATE PIXEL_INTEGRATED PIXEL_BOOT_MATRIX)
-  target_link_libraries(matrix.elf PRIVATE board render c gcc)
-  target_link_options(matrix.elf PRIVATE -nostdlib "-T${ld}" -Wl,-Map=matrix.map)
-  set_property(TARGET matrix.elf PROPERTY LINK_DEPENDS "${ld}")
-  add_custom_command(TARGET matrix.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary matrix.elf matrix.bin)
-  add_executable(fireplace.elf firmware/startup/reset.c firmware/application/main.c
-    firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c firmware/services/ota/ota.c
-    firmware/application/bench.c firmware/effects/fireplace.c firmware/services/scheduler/app.c)
-  target_compile_definitions(fireplace.elf PRIVATE PIXEL_INTEGRATED PIXEL_BOOT_FIREPLACE)
-  target_link_libraries(fireplace.elf PRIVATE board render c gcc)
-  target_link_options(fireplace.elf PRIVATE -nostdlib "-T${ld}" -Wl,-Map=fireplace.map)
-  set_property(TARGET fireplace.elf PROPERTY LINK_DEPENDS "${ld}")
-  add_custom_command(TARGET fireplace.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary fireplace.elf fireplace.bin)
+  function(add_pixel_firmware name)
+    cmake_parse_arguments(FW "" "" "SOURCES;DEFINES" ${ARGN})
+    add_executable(${name}.elf
+      firmware/startup/reset.c
+      firmware/application/main.c
+      firmware/drivers/is31/is31.c
+      firmware/services/usb/usb_cdc.c
+      firmware/services/usb/usb_bench.c
+      firmware/services/ota/ota.c
+      firmware/services/protocol/protocol_v1.c
+      firmware/effects/registry.c
+      firmware/services/scheduler/app.c
+      ${FW_SOURCES})
+    target_compile_definitions(${name}.elf PRIVATE PIXEL_INTEGRATED PIXEL_USB_BENCH ${FW_DEFINES})
+    target_link_libraries(${name}.elf PRIVATE board render c gcc)
+    target_link_options(${name}.elf PRIVATE -nostdlib "-T${ld}" "-Wl,-Map=${name}.map")
+    set_property(TARGET ${name}.elf PROPERTY LINK_DEPENDS "${ld}")
+    add_custom_command(TARGET ${name}.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary ${name}.elf ${name}.bin)
+  endfunction()
+
+  add_pixel_firmware(bench)
+  add_pixel_firmware(matrix SOURCES firmware/effects/matrix.c DEFINES PIXEL_BOOT_MATRIX)
+  add_pixel_firmware(fireplace SOURCES firmware/effects/fireplace.c DEFINES PIXEL_BOOT_FIREPLACE)
   add_executable(link_check.elf firmware/startup/reset.c firmware/application/main.c
-    firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c tests/G/link_only.c)
+    firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c tests/app_ota/link_only.c)
   target_compile_definitions(link_check.elf PRIVATE PIXEL_INTEGRATED)
   target_link_libraries(link_check.elf PRIVATE board scheduler render c gcc)
   target_link_options(link_check.elf PRIVATE -nostdlib "-T${ld}")
@@ -72,7 +71,7 @@ if(CMAKE_CROSSCOMPILING)
   add_custom_command(TARGET pixel.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary pixel.elf pixel.bin)
 else()
   enable_testing()
-  add_executable(schedule_test tests/G/scheduler.c)
+  add_executable(schedule_test tests/app_ota/scheduler.c)
   target_link_libraries(schedule_test PRIVATE scheduler)
   add_test(NAME scheduler COMMAND schedule_test)
   add_executable(sim host/simulator/main.c)

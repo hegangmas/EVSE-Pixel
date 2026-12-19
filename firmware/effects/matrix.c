@@ -68,29 +68,29 @@ static void render_stream(Frame *dst, uint8_t x, const DropStream *s, uint32_t e
         uint32_t r = 0u, g = 0u, b = 0u;
 
         if (dist > -256 && dist < 0) {
-            /* Sub-pixel leading edge: smooth quadratic ease-in with cool-white-mint tip. */
+            /* Sub-pixel leading edge: crisp bright white-green tip. */
             uint32_t e = (uint32_t)(dist + 256); /* 1..255 */
             uint32_t env = (e * e) >> 8;
-            r = (195u * env) >> 8;
+            r = (245u * env) >> 8;
             g = (255u * env) >> 8;
-            b = (225u * env) >> 8;
+            b = (248u * env) >> 8;
         } else if (dist >= 0 && dist < (int32_t)s->tail_q8) {
             /* Tail decay: smooth quadratic falloff (pairs with Gamma 2.2 LUT). */
             uint32_t u = 256u - ((uint32_t)dist * 256u) / s->tail_q8;
             uint32_t tail = (u * u) >> 8;
             uint32_t shim = shimmer(x, y, elapsed_ms);
 
-            /* Cool-white head cools quickly into emerald green + subtle cyan tail. */
+            /* Bright white head softens into pale mint-white-green tail. */
             uint32_t head_mix = 0u;
-            if (dist < 280) {
-                uint32_t k = (uint32_t)(280 - dist) * 256u / 280u;
-                head_mix = (k * k) >> 8; /* 256 right at head -> 0 after ~1.1 px */
+            if (dist < 320) {
+                uint32_t k = (uint32_t)(320 - dist) * 256u / 320u;
+                head_mix = (k * k) >> 8; /* 256 right at head -> 0 after ~1.25 px */
             }
 
-            r = ((191u * head_mix) >> 8) + ((4u * tail) >> 8);
+            r = ((110u * head_mix) >> 8) + ((135u * tail) >> 8);
             g = (255u * tail) >> 8;
             if (g < head_mix) g = head_mix;
-            b = ((169u * head_mix) >> 8) + ((56u * tail) >> 8);
+            b = ((98u * head_mix) >> 8) + ((150u * tail) >> 8);
 
             r = (r * shim) >> 8;
             g = (g * shim) >> 8;
@@ -113,8 +113,8 @@ static void render_stream(Frame *dst, uint8_t x, const DropStream *s, uint32_t e
 void matrix_render(Frame *dst, uint32_t elapsed_ms) {
     for (uint8_t y = 0; y < 8u; ++y) {
         for (uint8_t x = 0; x < 8u; ++x) {
-            /* Extremely faint cool-green ambient floor for depth. */
-            dst->rgb[y][x][0] = 0u;
+            /* Extremely faint pale-mint ambient floor for depth. */
+            dst->rgb[y][x][0] = 1u;
             dst->rgb[y][x][1] = 2u;
             dst->rgb[y][x][2] = 1u;
         }

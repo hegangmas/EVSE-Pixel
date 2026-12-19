@@ -14,7 +14,8 @@ from shared.wire import encode
 def test_virtual_serial(tmp_path):
     exe = tmp_path / "peer"
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ishared",
-                    "tests/G/peer.c", "firmware/application/bench.c",
+                    "tests/app_ota/peer.c", "firmware/services/protocol/protocol_v1.c",
+                    "firmware/effects/registry.c",
                     "firmware/services/scheduler/app.c", "firmware/graphics/frame.c",
                     "-o", str(exe)], check=True)
     master, slave = os.openpty()

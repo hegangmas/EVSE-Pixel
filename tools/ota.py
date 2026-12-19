@@ -1,6 +1,5 @@
 """Zero-button USB CDC OTA uploader for EVSE-Pixel RevA (v1 opcodes 0x20..0x24)."""
 import argparse
-import glob
 import hashlib
 import json
 import struct
@@ -11,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from host.bench.tune import connection
+from host.lib.serial_v1 import connection, find_port
 
 BOARD = "RevA"
 APP_BASE = 0x08004000
@@ -19,15 +18,6 @@ APP_MIN_SIZE = 0x00001000
 APP_MAX_SIZE = 0x0001C000
 CHUNK_SIZE = 180  # 4-byte offset + 180-byte data = 184 <= 192 v1 payload limit
 OTA_CAP_TAG = struct.pack("<IIII", 0x544F5850, 0x41564552, APP_BASE, APP_MIN_SIZE)
-
-
-def find_port(explicit=None):
-    if explicit:
-        return explicit
-    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
-    if len(ports) != 1:
-        raise RuntimeError(f"Expected 1 /dev/cu.usbmodem* port, found {ports}; pass --port")
-    return ports[0]
 
 
 def validate_app_image(data, manifest=None):

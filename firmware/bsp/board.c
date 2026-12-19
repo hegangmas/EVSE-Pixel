@@ -20,6 +20,37 @@ static bool wait_bits(volatile uint32_t *reg, uint32_t mask, uint32_t value) {
     return false;
 }
 
+#ifndef PIXEL_SYSCLK_MHZ
+#define PIXEL_SYSCLK_MHZ 72
+#endif
+#if PIXEL_SYSCLK_MHZ == 48
+#define PIXEL_PLL_MUL   RCU_PLL_MUL12
+#define PIXEL_USB_DIV   RCU_CKUSB_CKPLL_DIV1
+#define PIXEL_APB1_MHZ  24u
+#define PIXEL_I2C_CLKR  20u
+#define PIXEL_I2C_RT    8u
+#elif PIXEL_SYSCLK_MHZ == 72
+#define PIXEL_PLL_MUL   RCU_PLL_MUL18
+#define PIXEL_USB_DIV   RCU_CKUSB_CKPLL_DIV1_5
+#define PIXEL_APB1_MHZ  36u
+#define PIXEL_I2C_CLKR  30u
+#define PIXEL_I2C_RT    11u
+#elif PIXEL_SYSCLK_MHZ == 96
+#define PIXEL_PLL_MUL   RCU_PLL_MUL24
+#define PIXEL_USB_DIV   RCU_CKUSB_CKPLL_DIV2
+#define PIXEL_APB1_MHZ  48u
+#define PIXEL_I2C_CLKR  40u
+#define PIXEL_I2C_RT    15u
+#elif PIXEL_SYSCLK_MHZ == 120
+#define PIXEL_PLL_MUL   RCU_PLL_MUL30
+#define PIXEL_USB_DIV   RCU_CKUSB_CKPLL_DIV2_5
+#define PIXEL_APB1_MHZ  60u
+#define PIXEL_I2C_CLKR  50u
+#define PIXEL_I2C_RT    19u
+#else
+#error "PIXEL_SYSCLK_MHZ must be 48, 72, 96, or 120"
+#endif
+
 // Reset entry on IRC8M only. Do not enable USB on a failed clock transition.
 static bool start_pll(void) {
     RCU_CTL |= RCU_CTL_HXTALEN;
@@ -27,7 +58,7 @@ static bool start_pll(void) {
     RCU_APB1EN |= RCU_APB1EN_PMUEN;
     PMU_CTL |= PMU_CTL_LDOVS;
     RCU_CFG0 = RCU_APB1_CKAHB_DIV2 | RCU_PLLSRC_HXTAL_IRC48M |
-               RCU_PLL_MUL18 | RCU_CKUSB_CKPLL_DIV1_5;
+               PIXEL_PLL_MUL | PIXEL_USB_DIV;
     RCU_CFG1 = RCU_PREDV0SRC_CKPLL1 | RCU_PLL1_MUL8 |
                RCU_PREDV1_DIV5 | RCU_PREDV0_DIV10;
     RCU_CTL |= RCU_CTL_PLL1EN;
@@ -45,9 +76,9 @@ static bool start_pll(void) {
 static void bus_reset(void) {
     RCU_APB1RST |= RCU_APB1RST_I2C0RST;
     RCU_APB1RST &= ~RCU_APB1RST_I2C0RST;
-    I2C_CTL1(I2C0)=36;
-    I2C_CKCFG(I2C0)=I2C_CKCFG_FAST | 30u;
-    I2C_RT(I2C0)=11;
+    I2C_CTL1(I2C0)=PIXEL_APB1_MHZ;
+    I2C_CKCFG(I2C0)=I2C_CKCFG_FAST | PIXEL_I2C_CLKR;
+    I2C_RT(I2C0)=PIXEL_I2C_RT;
     I2C_SADDR0(I2C0)=1u<<14;
     I2C_CTL0(I2C0)=I2C_CTL0_I2CEN;
 }
@@ -65,8 +96,8 @@ void board_init(void) {
         }
         return;
     }
-    SystemCoreClock=72000000;
-    if (SysTick_Config(72000)) return;
+    SystemCoreClock=(uint32_t)PIXEL_SYSCLK_MHZ*1000000u;
+    if (SysTick_Config((uint32_t)PIXEL_SYSCLK_MHZ*1000u)) return;
     GPIO_CTL0(GPIOB) |= 0xff000000u; // PB6/7 alternate open drain
     RCU_APB1EN |= RCU_APB1EN_I2C0EN;
     ready=true;

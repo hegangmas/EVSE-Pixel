@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 export PATH="$PWD/.venv/bin:$(echo "$PWD"/.tools/arm-*/bin):$PATH"
-cmake -S tests/A -B build/a -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/tools/arm.cmake"
+cmake -S tests/bsp -B build/a -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/tools/arm.cmake"
 cmake --build build/a
 arm-none-eabi-objcopy -O binary build/a/minimal.elf build/a/minimal.bin
 python3 - <<'PY'
@@ -14,6 +14,6 @@ for i,k in [(1,'Reset_Handler'),(15,'SysTick_Handler'),(83,'USBFS_IRQHandler')]:
 assert v[15]!=v[2]
 PY
 cp third_party/gd32/include/gd32f30x.h build/a/
-cc -std=c11 -DGD32F30X_CL -Ibuild/a -Itests/A/mock -Ifirmware/platform -Ishared -Ithird_party/gd32/include tests/A/registers.c -o build/a/registers
+cc -std=c11 -DGD32F30X_CL -Ibuild/a -Itests/bsp/mock -Ifirmware/platform -Ishared -Ithird_party/gd32/include tests/bsp/registers.c -o build/a/registers
 build/a/registers
 echo "A vectors and register tests passed"
