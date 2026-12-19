@@ -93,7 +93,7 @@ def test_image():
     # Valid factory combined image passes default mode.
     boot = struct.pack("<II", 0x20018000, 0x08000165)+bytes(876)
     factory = boot + b"\xff"*(0x4000-len(boot)) + single_app
-    dfu.validate(factory, sha256(factory).hexdigest())
+    dfu.validate(factory, sha256(factory).hexdigest(), boot_manifest=dfu.boot_info(boot))
     with pytest.raises(ValueError):
         dfu.validate(legacy_app, "wrong", legacy=True)
 
@@ -128,7 +128,7 @@ def test_dfu_clears_stale_meta(tmp_path, monkeypatch):
                 Path(args[-1]).write_bytes(b"\xff"*length)
 
     monkeypatch.setattr(dfu, "run", mock)
-    dfu.flash(img, sha256(factory).hexdigest(), "1-2", "ABC", tmp_path/"logs")
+    dfu.flash(img, sha256(factory).hexdigest(), "1-2", "ABC", tmp_path/"logs", boot_manifest=dfu.boot_info(boot))
     assert writes[0] == ("0x0803C000", 2048)
     assert writes[1] == ("0x08000000", len(factory))
     assert (tmp_path/"logs"/"meta_before.bin").read_bytes() == b"\x01"*2048

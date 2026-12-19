@@ -1,5 +1,6 @@
 """Negative and roundtrip tests for DFU factory packaging and OTA uploader."""
 import hashlib
+import json
 import struct
 import zlib
 from pathlib import Path
@@ -28,18 +29,20 @@ def test_package_and_dfu_separation(tmp_path):
     boot_p.write_bytes(make_boot())
     app_p.write_bytes(make_app())
 
-    app_manifest = package_ota.emit_app_manifest(app_p, app_man_p)
+    boot_manifest = dfu.boot_info(make_boot())
+    app_manifest = package_ota.app_info(make_app())
+    app_man_p.write_text(json.dumps(app_manifest))
     assert app_manifest["type"] == "ota-app"
 
     # Missing app_manifest must be rejected
     with pytest.raises(ValueError, match="manifest"):
         package_ota.package(boot_p, app_p, out_p)
 
-    info = package_ota.package(boot_p, app_p, out_p, app_manifest=app_man_p, manifest_path=man_p)
+    info = package_ota.package(boot_p, app_p, out_p, app_manifest=app_man_p, boot_manifest=boot_manifest, manifest_path=man_p)
     assert info["board"] == "RevA"
     assert man_p.exists()
     factory = out_p.read_bytes()
-    dfu.validate(factory, hashlib.sha256(factory).hexdigest())
+    dfu.validate(factory, hashlib.sha256(factory).hexdigest(), boot_manifest=boot_manifest)
 
     # Reject single app at base DFU entry
     app = app_p.read_bytes()
@@ -56,9 +59,9 @@ def test_package_and_dfu_separation(tmp_path):
     bad_app = tmp_path / "bad_app.bin"
     bad_app.write_bytes(legacy)
     with pytest.raises(ValueError):
-        package_ota.emit_app_manifest(bad_app)
+        package_ota.app_info(bad_app.read_bytes())
     with pytest.raises(ValueError):
-        package_ota.package(boot_p, bad_app, tmp_path / "bad_factory.bin", app_manifest=app_manifest)
+        package_ota.package(boot_p, bad_app, tmp_path / "bad_factory.bin", app_manifest=app_manifest, boot_manifest=boot_manifest)
 
     # Reject truncated app even when OTA_CAP_TAG is still present inside the slice
     full_with_early_tag = bytearray(8192)
@@ -66,7 +69,7 @@ def test_package_and_dfu_separation(tmp_path):
     full_with_early_tag[512:512 + len(ota.OTA_CAP_TAG)] = ota.OTA_CAP_TAG
     full_p = tmp_path / "full.bin"
     full_p.write_bytes(bytes(full_with_early_tag))
-    full_man = package_ota.emit_app_manifest(full_p)
+    full_man = package_ota.app_info(full_p.read_bytes())
     for cut in (4, 128, 512, 2048):
         trunc = bytes(full_with_early_tag[:-cut])
         trunc_p = tmp_path / f"trunc_{cut}.bin"
@@ -76,15 +79,15 @@ def test_package_and_dfu_separation(tmp_path):
         with pytest.raises(ValueError):
             ota.validate_app_image(trunc, manifest=full_man)
         with pytest.raises(ValueError):
-            package_ota.package(boot_p, trunc_p, tmp_path / "t.bin", app_manifest=full_man)
+            package_ota.package(boot_p, trunc_p, tmp_path / "t.bin", app_manifest=full_man, boot_manifest=boot_manifest)
 
     # Reject non-OTA app (pixel.bin style)
     no_tag_p = tmp_path / "pixel.bin"
     no_tag_p.write_bytes(make_app(size=4096, with_tag=False))
     with pytest.raises(ValueError):
-        package_ota.emit_app_manifest(no_tag_p)
+        package_ota.app_info(no_tag_p.read_bytes())
     with pytest.raises(ValueError):
-        package_ota.package(boot_p, no_tag_p, tmp_path / "p.bin", app_manifest=app_manifest)
+        package_ota.package(boot_p, no_tag_p, tmp_path / "p.bin", app_manifest=app_manifest, boot_manifest=boot_manifest)
 
 
 def test_ota_validate_negatives():
@@ -159,3 +162,22 @@ def test_ota_wait_reconnect_checks_crc_and_timeout(monkeypatch):
         raise OSError("not enumerated")
     monkeypatch.setattr(ota, "connection", offline)
     assert ota.wait_reconnect("/dev/mock", len(data), good_crc, timeout=0.0) is False
+
+
+def test_boot_manifest_and_actual_entry(tmp_path):
+    boot, app = make_boot(), make_app()
+    bm, am = dfu.boot_info(boot), package_ota.app_info(app)
+    b, a, out = (tmp_path / n for n in ("boot", "app", "factory"))
+    a.write_bytes(app)
+    with pytest.raises(ValueError, match="reset vector"):
+        dfu.boot_info(boot[:128])
+    for data, manifest in [(boot, None), (boot, dict(bm, board="RevB")),
+                           (boot[:64], bm), (boot[:-4], bm),
+                           (boot[:-1] + b"X", bm), (boot + b"X", bm)]:
+        b.write_bytes(data)
+        with pytest.raises(ValueError):
+            package_ota.package(b, a, out, am, boot_manifest=manifest)
+        assert not out.exists()
+        factory = data.ljust(0x4000, b"\xff") + app
+        with pytest.raises(ValueError):
+            dfu.validate(factory, hashlib.sha256(factory).hexdigest(), boot_manifest=manifest)

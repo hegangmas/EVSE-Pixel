@@ -22,6 +22,10 @@
 | 旧版 `v0.3.0` | 裸应用（256 KiB） | — | — | — | `dfu.py --legacy`（仅回退） |
 | 新版 OTA | Bootloader（16 KiB） | App（112 KiB） | Staging（112 KiB） | Meta（16 KiB） | 首装 `dfu.py` 合包，日常 `tools/ota.py` |
 
+### OTA 发布产物
+
+`make release` 从链接后的 ELF 重新导出 Bootloader、数字雨、壁炉和台架固件，在临时目录完成校验后逐文件替换。只发布 `make check` 成功的完整构建。首次安装需要 `factory-matrix.bin`、受控构建的合包摘要和独立 `bootloader.json`。日常升级使用同一次发布的应用与应用清单。清单用于检测文件损坏，须从可信构建获取。详见[烧录指南](docs/AI_DEBUG_GUIDE.md)。
+
 ## 本机启动
 
 Apple Silicon Mac 需要 Xcode 命令行工具、Python 3.9–3.12、Make 和 curl。首次运行 make setup 安装项目内工具，Arm 工具链下载较大，已配置的主工作区可直接运行以下命令。

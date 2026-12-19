@@ -1,6 +1,7 @@
 """Explicit RevA ROM DFU write with backup and readback. Never leaves DFU."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -15,7 +16,34 @@ META_BASE = 0x0803C000
 PAGE = 2048
 
 
-def validate(data, digest, legacy=False):
+def boot_info(boot):
+    if not 64 < len(boot) <= BOOT_SIZE:
+        raise ValueError("invalid bootloader length")
+    sp, pc = struct.unpack_from("<II", boot)
+    if sp != 0x20018000 or not pc & 1 or not BASE + 64 <= (pc & ~1) < BASE + len(boot):
+        raise ValueError("bootloader reset vector outside actual image")
+    return {"board": "RevA", "type": "ota-bootloader", "base": f"0x{BASE:08X}",
+            "size": len(boot), "sha256": hashlib.sha256(boot).hexdigest(),
+            "sp": f"0x{sp:08X}", "pc": f"0x{pc:08X}"}
+
+
+def validate_boot(region, manifest, *, padded=False):
+    if isinstance(manifest, (str, Path)):
+        manifest = json.loads(Path(manifest).read_text())
+    if not isinstance(manifest, dict):
+        raise ValueError("independent bootloader manifest required")
+    size = manifest.get("size")
+    if type(size) is not int or not 64 < size <= BOOT_SIZE:
+        raise ValueError("invalid bootloader manifest length")
+    if len(region) != (BOOT_SIZE if padded else size) or region[size:] != b"\xff" * (len(region)-size):
+        raise ValueError("bootloader length or padding mismatch")
+    info = boot_info(region[:size])
+    if any(manifest.get(k) != v for k, v in info.items()):
+        raise ValueError("bootloader does not match release manifest")
+    return info
+
+
+def validate(data, digest, legacy=False, boot_manifest=None):
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("unexpected SHA256")
     if legacy:
@@ -29,9 +57,7 @@ def validate(data, digest, legacy=False):
     # Default mode: strict OTA factory combined image (Bootloader@0x08000000 + App@0x08004000).
     if not BOOT_SIZE + 0x100 <= len(data) <= BOOT_SIZE + APP_MAX:
         raise ValueError("expected factory image (bootloader + app); single app must use tools/ota.py")
-    bsp, bpc = struct.unpack_from("<II", data, 0)
-    if bsp != 0x20018000 or not (bpc & 1) or not BASE+64 <= bpc < APP_BASE:
-        raise ValueError("invalid bootloader vectors at 0x08000000")
+    validate_boot(data[:BOOT_SIZE], boot_manifest, padded=True)
     asp, apc = struct.unpack_from("<II", data, BOOT_SIZE)
     if asp != 0x20018000 or not (apc & 1) or not APP_BASE+64 <= apc < BASE+len(data):
         raise ValueError("invalid app vectors at 0x08004000")
@@ -54,10 +80,10 @@ def identify(path, serial):
         raise ValueError("unrecognized ROM layout, inspect manually")
 
 
-def flash(image, sha256, path, serial, archive, overwrite=False, legacy=False):
+def flash(image, sha256, path, serial, archive, overwrite=False, legacy=False, boot_manifest=None):
     digest, directory = sha256, archive
     data = image.read_bytes()
-    validate(data, digest, legacy=legacy)
+    validate(data, digest, legacy=legacy, boot_manifest=boot_manifest)
     identify(path, serial)
     directory.mkdir(mode=0o700)
     source = directory/"image.bin"
@@ -86,7 +112,7 @@ def flash(image, sha256, path, serial, archive, overwrite=False, legacy=False):
             if read("meta_after.bin", PAGE, base=META_BASE) != b"\xff"*PAGE:
                 raise IOError("failed to clear OTA metadata page at 0x0803C000")
     identify(path, serial)
-    validate(source.read_bytes(), digest, legacy=legacy)
+    validate(source.read_bytes(), digest, legacy=legacy, boot_manifest=boot_manifest)
     run(*target, "-s", "0x08000000", "-D", str(source))
     if read("verify.bin", len(data)) != data:
         raise IOError("verification failed, stay in DFU")
@@ -96,6 +122,7 @@ def flash(image, sha256, path, serial, archive, overwrite=False, legacy=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
+    parser.add_argument("--boot-manifest", type=Path, help="Required for OTA factory images")
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--path", required=True)
     parser.add_argument("--serial", required=True)

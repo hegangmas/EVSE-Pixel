@@ -50,3 +50,10 @@
 ## 救援说明
 
 `Staging` 不保证保留上一版固件。若新应用无法正常启动，按住 `SW1 (BOOT)` 并短按 `SW2 (RESET)` 进入 ROM DFU，使用 `dfu.py` 重刷已验证的 `factory-*.bin`（工具会自动备份并清除 `0x0803C000`），或显式加 `--legacy` 回退原版 `v0.3.0`。
+
+## b59b1c3 后续修复 · 发布构建与引导程序
+
+- 以受控构建产生的 ELF 为输入。移除从任意二进制直接生成清单的 --emit-app 命令。make release 暂存并验证整套文件后逐文件替换，make check 自动执行发布与回归。应在构建成功后分发同批次产物，清单不提供来源认证。
+- 首装打包及 DFU 均须提供独立的 --boot-manifest build/arm/bootloader.json，验证真实复位范围、文件长度、摘要及合包填充。旧版 --legacy 和应用 OTA 参数保持不变。
+- 在独立目录先跑 make check，将 matrix、bench、fireplace、bootloader 分别截至 17256、16948、17948、64 字节，再跑 make check。Ninja 未重新链接，五个二进制及五份清单与完整构建逐字节一致。手工打包也与自动产物一致。原固件摘要不变。
+- 2 CTest、23 pytest、9 项引导故障模拟、RGB3 向量、12 个应用截断和 2 个引导截断场景通过。仅做离线验证，实板首装、双向升级、断电和回退仍待验收。
