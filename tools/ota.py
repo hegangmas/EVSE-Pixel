@@ -31,6 +31,8 @@ def find_port(explicit=None):
 
 
 def validate_app_image(data, manifest=None):
+    if not isinstance(manifest, dict):
+        raise ValueError("Release manifest is required for OTA app validation")
     if not (APP_MIN_SIZE <= len(data) <= APP_MAX_SIZE):
         raise ValueError(f"App image size {len(data)} out of range {APP_MIN_SIZE}..{APP_MAX_SIZE}")
     sp, pc = struct.unpack_from("<II", data, 0)
@@ -40,22 +42,21 @@ def validate_app_image(data, manifest=None):
         raise ValueError(f"Invalid Reset PC: 0x{pc:08X} (expected in 0x{APP_BASE+64:08X}..0x{APP_BASE+len(data):08X})")
     if OTA_CAP_TAG not in data:
         raise ValueError("Image lacks RevA OTA capability tag (non-OTA or truncated image)")
-    if manifest is not None:
-        if manifest.get("board") != BOARD:
-            raise ValueError(f"Unexpected board in manifest: {manifest.get('board')}")
-        if manifest.get("type") not in ("ota-app", "factory-ota-combined"):
-            raise ValueError(f"Unexpected image type in manifest: {manifest.get('type')}")
-        app_info = manifest.get("app", manifest)
-        if int(app_info["base"], 16) != APP_BASE:
-            raise ValueError(f"Unexpected app base in manifest: {app_info['base']}")
-        if int(app_info["size"]) != len(data):
-            raise ValueError(f"Image size mismatch: {len(data)} != {app_info['size']}")
-        actual_sha = hashlib.sha256(data).hexdigest()
-        if app_info["sha256"] != actual_sha:
-            raise ValueError(f"Image SHA-256 mismatch: {actual_sha} != {app_info['sha256']}")
-        actual_crc = zlib.crc32(data) & 0xFFFFFFFF
-        if int(app_info["crc32"], 16) != actual_crc:
-            raise ValueError(f"Image CRC32 mismatch: 0x{actual_crc:08X} != {app_info['crc32']}")
+    if manifest.get("board") != BOARD:
+        raise ValueError(f"Unexpected board in manifest: {manifest.get('board')}")
+    if manifest.get("type") not in ("ota-app", "factory-ota-combined"):
+        raise ValueError(f"Unexpected image type in manifest: {manifest.get('type')}")
+    app_info = manifest.get("app", manifest)
+    if int(app_info["base"], 16) != APP_BASE:
+        raise ValueError(f"Unexpected app base in manifest: {app_info['base']}")
+    if int(app_info["size"]) != len(data):
+        raise ValueError(f"Image size mismatch: {len(data)} != {app_info['size']}")
+    actual_sha = hashlib.sha256(data).hexdigest()
+    if app_info["sha256"] != actual_sha:
+        raise ValueError(f"Image SHA-256 mismatch: {actual_sha} != {app_info['sha256']}")
+    actual_crc = zlib.crc32(data) & 0xFFFFFFFF
+    if int(app_info["crc32"], 16) != actual_crc:
+        raise ValueError(f"Image CRC32 mismatch: 0x{actual_crc:08X} != {app_info['crc32']}")
 
 
 def upload_ota(port, data, label="image"):
@@ -117,12 +118,13 @@ def wait_reconnect(port, expected_size, expected_crc, timeout=6.0):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("bin", help="App binary linked at 0x08004000")
-    p.add_argument("--manifest", help="Optional release manifest JSON to verify size/SHA-256/CRC32")
+    p.add_argument("--manifest", required=True,
+                   help="Release manifest JSON to verify board/type/base/size/SHA-256/CRC32")
     p.add_argument("--port", help="Explicit serial port (/dev/cu.usbmodem*)")
     p.add_argument("--no-wait", action="store_true", help="Do not wait for board to reboot")
     args = p.parse_args()
     data = Path(args.bin).read_bytes()
-    manifest = json.loads(Path(args.manifest).read_text()) if args.manifest else None
+    manifest = json.loads(Path(args.manifest).read_text())
     validate_app_image(data, manifest=manifest)
     expected_crc = zlib.crc32(data) & 0xFFFFFFFF
     port = find_port(args.port)

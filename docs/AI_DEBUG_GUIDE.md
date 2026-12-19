@@ -58,6 +58,6 @@ python3 tools/flash/dfu.py "$BIN" --path "$USB_PATH" --serial "$SERIAL" --sha256
 ## OTA 首次迁移、日常升级与回退（`integrate/ota-v0.3.0`）
 
 - **分区**：`0x08000000` Bootloader (16 KiB) / `0x08004000` App (112 KiB) / `0x08020000` Staging (112 KiB) / `0x0803C000` Meta (16 KiB)。
-- **首次安装（仅一次 DFU）**：用 `python3 tools/package_ota.py --boot build/arm/bootloader.bin --app build/arm/matrix.bin --out build/arm/factory-matrix.bin --manifest build/arm/factory-matrix.json` 打包后，再用 `dfu.py` 写入 `factory-matrix.bin`（`dfu.py` 默认拒绝直接写入单应用）。如板内曾有 OTA 残留，注意确认 `0x0803C000` 元数据页已清空。
-- **日常升级（免按键有线 USB CDC）**：`python3 tools/ota.py build/arm/matrix.bin`（自动校验 `0x08004000` 向量、显示 8×8 进度条、重启后经 `0x24 OTA_INFO` 核对运行区 CRC32，超时或不一致返回非零退出码）。
+- **首次安装（仅一次 DFU）**：`make check` 会生成独立应用清单 `build/arm/matrix.json` 与首装合包 `build/arm/factory-matrix.bin`（亦可手动 `python3 tools/package_ota.py --boot build/arm/bootloader.bin --app build/arm/matrix.bin --app-manifest build/arm/matrix.json --out build/arm/factory-matrix.bin --manifest build/arm/factory-matrix.json`），再用 `dfu.py` 写入 `factory-matrix.bin`（`dfu.py` 默认拒绝单应用，并自动备份和清除 `0x0803C000` 残留 `PENDING` 元数据页）。
+- **日常升级（免按键有线 USB CDC）**：`python3 tools/ota.py build/arm/matrix.bin --manifest build/arm/matrix.json`（`--manifest` 为必填项，强制核对板型、类型、基址、完整长度、SHA-256、CRC32 与 OTA 能力标记；显示 8×8 进度条，重启后经 `0x24 OTA_INFO` 核对运行区 CRC32，超时或不一致返回非零退出码）。
 - **回退 `v0.3.0` / 救援**：`Staging` 不保证保留上一版。若新应用无法启动，按住 BOOT 短按 RESET 进 ROM DFU，重刷 `factory-*.bin`，或显式加 `--legacy` 回退裸 `v0.3.0` 镜像。详见 [OTA 交付记录](../tasks/results/OTA.md)。

@@ -22,12 +22,20 @@ def make_app(size=4096, pc=0x08004249, with_tag=True):
 def test_package_and_dfu_separation(tmp_path):
     boot_p = tmp_path / "boot.bin"
     app_p = tmp_path / "app.bin"
+    app_man_p = tmp_path / "app.json"
     out_p = tmp_path / "factory.bin"
     man_p = tmp_path / "manifest.json"
     boot_p.write_bytes(make_boot())
     app_p.write_bytes(make_app())
 
-    info = package_ota.package(boot_p, app_p, out_p, man_p)
+    app_manifest = package_ota.emit_app_manifest(app_p, app_man_p)
+    assert app_manifest["type"] == "ota-app"
+
+    # Missing app_manifest must be rejected
+    with pytest.raises(ValueError, match="manifest"):
+        package_ota.package(boot_p, app_p, out_p)
+
+    info = package_ota.package(boot_p, app_p, out_p, app_manifest=app_man_p, manifest_path=man_p)
     assert info["board"] == "RevA"
     assert man_p.exists()
     factory = out_p.read_bytes()
@@ -39,43 +47,48 @@ def test_package_and_dfu_separation(tmp_path):
         dfu.validate(app, hashlib.sha256(app).hexdigest())
 
     # Reject bare legacy v0.3.0 app at factory entry; allow only with legacy=True
-    legacy = make_app(size=1024, pc=0x08000249)
+    legacy = make_app(size=1024, pc=0x08000249, with_tag=False)
     with pytest.raises(ValueError):
         dfu.validate(legacy, hashlib.sha256(legacy).hexdigest())
     dfu.validate(legacy, hashlib.sha256(legacy).hexdigest(), legacy=True)
 
-    # Reject bad app vector in packager
+    # Reject bad app vector or non-OTA app in emit/package
     bad_app = tmp_path / "bad_app.bin"
     bad_app.write_bytes(legacy)
     with pytest.raises(ValueError):
-        package_ota.package(boot_p, bad_app, tmp_path / "bad_factory.bin")
+        package_ota.emit_app_manifest(bad_app)
+    with pytest.raises(ValueError):
+        package_ota.package(boot_p, bad_app, tmp_path / "bad_factory.bin", app_manifest=app_manifest)
+
+    # Reject truncated app even when OTA_CAP_TAG is still present inside the slice
+    full_with_early_tag = bytearray(8192)
+    struct.pack_into("<II", full_with_early_tag, 0, 0x20018000, 0x08004249)
+    full_with_early_tag[512:512 + len(ota.OTA_CAP_TAG)] = ota.OTA_CAP_TAG
+    full_p = tmp_path / "full.bin"
+    full_p.write_bytes(bytes(full_with_early_tag))
+    full_man = package_ota.emit_app_manifest(full_p)
+    for cut in (4, 128, 512, 2048):
+        trunc = bytes(full_with_early_tag[:-cut])
+        trunc_p = tmp_path / f"trunc_{cut}.bin"
+        trunc_p.write_bytes(trunc)
+        with pytest.raises(ValueError):
+            ota.validate_app_image(trunc)
+        with pytest.raises(ValueError):
+            ota.validate_app_image(trunc, manifest=full_man)
+        with pytest.raises(ValueError):
+            package_ota.package(boot_p, trunc_p, tmp_path / "t.bin", app_manifest=full_man)
+
+    # Reject non-OTA app (pixel.bin style)
+    no_tag_p = tmp_path / "pixel.bin"
+    no_tag_p.write_bytes(make_app(size=4096, with_tag=False))
+    with pytest.raises(ValueError):
+        package_ota.emit_app_manifest(no_tag_p)
+    with pytest.raises(ValueError):
+        package_ota.package(boot_p, no_tag_p, tmp_path / "p.bin", app_manifest=app_manifest)
 
 
 def test_ota_validate_negatives():
-    # Legacy bare app (wrong base)
-    with pytest.raises(ValueError):
-        ota.validate_app_image(make_app(size=4096, pc=0x08000249))
-    # Even (non-Thumb) reset vector
-    with pytest.raises(ValueError):
-        ota.validate_app_image(make_app(size=4096, pc=0x08004248))
-    # Truncated
-    with pytest.raises(ValueError):
-        ota.validate_app_image(make_app(size=128, pc=0x08004041))
-    # Oversized (> 112 KiB)
-    with pytest.raises(ValueError):
-        ota.validate_app_image(make_app(size=0x1C001, pc=0x08004249))
-    # Wrong SP
-    bad_sp = struct.pack("<II", 0x20020000, 0x08004249) + bytes(4088)
-    with pytest.raises(ValueError):
-        ota.validate_app_image(bad_sp)
-    # Missing OTA capability tag (e.g., pixel.bin or truncated image)
-    with pytest.raises(ValueError):
-        ota.validate_app_image(make_app(size=4096, with_tag=False))
-    with pytest.raises(ValueError):
-        ota.validate_app_image(make_app(size=4096)[:2048])
-    # Valid with matching manifest
     valid = make_app()
-    ota.validate_app_image(valid)
     manifest = {
         "board": "RevA",
         "type": "ota-app",
@@ -84,13 +97,34 @@ def test_ota_validate_negatives():
         "sha256": hashlib.sha256(valid).hexdigest(),
         "crc32": f"0x{zlib.crc32(valid) & 0xFFFFFFFF:08X}",
     }
+    # Omitting manifest must ALWAYS fail
+    with pytest.raises(ValueError, match="manifest"):
+        ota.validate_app_image(valid)
+    # Legacy bare app (wrong base)
+    with pytest.raises(ValueError):
+        ota.validate_app_image(make_app(size=4096, pc=0x08000249), manifest)
+    # Even (non-Thumb) reset vector
+    with pytest.raises(ValueError):
+        ota.validate_app_image(make_app(size=4096, pc=0x08004248), manifest)
+    # Truncated
+    with pytest.raises(ValueError):
+        ota.validate_app_image(make_app(size=128, pc=0x08004041), manifest)
+    # Oversized (> 112 KiB)
+    with pytest.raises(ValueError):
+        ota.validate_app_image(make_app(size=0x1C001, pc=0x08004249), manifest)
+    # Wrong SP
+    bad_sp = struct.pack("<II", 0x20020000, 0x08004249) + bytes(4088)
+    with pytest.raises(ValueError):
+        ota.validate_app_image(bad_sp, manifest)
+    # Missing OTA capability tag
+    with pytest.raises(ValueError):
+        ota.validate_app_image(make_app(size=4096, with_tag=False), manifest)
+    # Valid with matching manifest
     ota.validate_app_image(valid, manifest=manifest)
-    bad_manifest = dict(manifest, board="RevB")
     with pytest.raises(ValueError):
-        ota.validate_app_image(valid, manifest=bad_manifest)
-    bad_manifest = dict(manifest, sha256="0" * 64)
+        ota.validate_app_image(valid, manifest=dict(manifest, board="RevB"))
     with pytest.raises(ValueError):
-        ota.validate_app_image(valid, manifest=bad_manifest)
+        ota.validate_app_image(valid, manifest=dict(manifest, sha256="0" * 64))
 
 
 def test_ota_wait_reconnect_checks_crc_and_timeout(monkeypatch):

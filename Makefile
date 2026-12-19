@@ -47,6 +47,10 @@ ota-check:
 	@set -e; build/ota/test_matrix
 	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ifirmware/services/scheduler tests/G/rgb3_vectors.c -o build/ota/rgb3_vectors
 	@set -e; python tests/G/check_rgb3.py
+	@set -e; python tools/package_ota.py --emit-app build/arm/matrix.bin --out build/arm/matrix.json >/dev/null
+	@set -e; python tools/package_ota.py --emit-app build/arm/fireplace.bin --out build/arm/fireplace.json >/dev/null
+	@set -e; python tools/package_ota.py --emit-app build/arm/bench.bin --out build/arm/bench.json >/dev/null
+	@set -e; python tools/package_ota.py --boot build/arm/bootloader.bin --app build/arm/matrix.bin --app-manifest build/arm/matrix.json --out build/arm/factory-matrix.bin --manifest build/arm/factory-matrix.json >/dev/null
 check: ota-check
 
 .PHONY: bench-gpio
