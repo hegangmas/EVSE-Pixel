@@ -31,6 +31,11 @@ void app_init(const AppPorts *ports, uint32_t now) {
     app.mode=PLUG;
     app.brightness=100;
     app.start=now;
+#elif defined(PIXEL_BOOT_FIREPLACE)
+    app.cal=(Calibration){22,{100,42,22},1};
+    app.mode=PLUG;
+    app.brightness=100;
+    app.start=now;
 #else
     app.cal=(Calibration){10,{100,100,100},1};
 #endif

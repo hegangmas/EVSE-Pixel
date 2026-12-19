@@ -15,7 +15,7 @@ def validate(data, digest):
     if not 512 < len(data) <= 256*1024 or hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("unexpected image size or SHA256")
     sp, pc = struct.unpack_from("<II", data)
-    if sp != 0x20018000 or not pc & 1 or not BASE+512 <= pc < BASE+len(data):
+    if sp != 0x20018000 or not pc & 1 or not BASE+64 <= pc < BASE+len(data):
         raise ValueError("invalid RevA vectors")
 
 

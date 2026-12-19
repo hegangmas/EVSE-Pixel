@@ -16,6 +16,11 @@ static Result success(void) { return OK; }
 static void noop(void) {}
 bool led_recover(void) { return true; }
 void led_deghost(bool enable) { (void)enable; }
+void ota_poll(uint32_t now_ms) { (void)now_ms; }
+void ota_abort(void) {}
+uint8_t ota_begin(const uint8_t *p, uint16_t n, uint32_t now) { (void)p; (void)n; (void)now; return 3; }
+uint8_t ota_data(const uint8_t *p, uint16_t n, uint32_t now) { (void)p; (void)n; (void)now; return 3; }
+uint8_t ota_commit(uint32_t now) { (void)now; return 3; }
 Result led_scan(uint32_t now,uint8_t flags[48]) {
     (void)now;
     memset(flags,0,48);

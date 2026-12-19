@@ -1,8 +1,11 @@
 // RevA bench-only v1 adapter. Independent of task D/E.
 #include "ports.h"
+#include "../services/ota/ota.h"
 #include <string.h>
 #ifdef PIXEL_BOOT_MATRIX
 #include "../effects/matrix.h"
+#elif defined(PIXEL_BOOT_FIREPLACE)
+#include "../effects/fireplace.h"
 #endif
 
 static uint8_t rx[202],tx[64];
@@ -68,6 +71,20 @@ static void execute(unsigned n) {
             err=2;
         else r=app_calibrate((Calibration){p[0],{p[1],p[2],p[3]},p[4]});
         break;
+    case 0x20:
+        err=ota_begin(p,(uint16_t)n,board_ms());
+        break;
+    case 0x21:
+        err=ota_data(p,(uint16_t)n,board_ms());
+        break;
+    case 0x22:
+        if (n) err=2;
+        else err=ota_commit(board_ms());
+        break;
+    case 0x23:
+        if (n) err=2;
+        else ota_abort();
+        break;
     default: err=1;
     }
     if (r!=OK) err=r==BUSY?3:4;
@@ -108,6 +125,7 @@ void protocol_feed(const uint8_t *src,uint16_t n) {
     }
 }
 void protocol_poll(void) {
+    ota_poll(board_ms());
     if (!usb_online()) { used=sent=total=0; return; }
     parse(board_ms()-last>=100);
     if (sent<total) sent+=usb_write(tx+sent,total-sent);
@@ -115,6 +133,8 @@ void protocol_poll(void) {
 void effect_render(Frame *frame,uint8_t mode,uint8_t progress,uint32_t elapsed) {
 #ifdef PIXEL_BOOT_MATRIX
     if (mode==1) { matrix_render(frame,elapsed); return; }
+#elif defined(PIXEL_BOOT_FIREPLACE)
+    if (mode==1) { fireplace_render(frame,elapsed); return; }
 #endif
     // Simple calibration patterns, not the production charging animations.
     for (unsigned i=0;i<64;i++) {
