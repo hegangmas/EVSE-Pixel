@@ -60,7 +60,7 @@ def upload_ota(port, image_path):
     print(f"Committed in {elapsed:.2f}s. Board is rebooting into new firmware...", flush=True)
 
 
-def wait_reconnect(port, timeout=6.0):
+def wait_reconnect(port, expected_size, expected_crc, timeout=6.0):
     deadline = time.monotonic() + timeout
     time.sleep(0.6)
     while time.monotonic() < deadline:
@@ -68,11 +68,28 @@ def wait_reconnect(port, timeout=6.0):
             with connection(port) as dev:
                 dev.request(1)
                 status = dev.command("status")
-                print(f"Online! status={status}", flush=True)
+                resp = dev.request(0x24, struct.pack("<I", expected_size))
+                if len(resp) != 12:
+                    raise RuntimeError(f"unexpected OTA_INFO length: {len(resp)}")
+                app_base, app_max, live_crc = struct.unpack("<III", resp)
+                if app_base != APP_BASE or app_max != APP_MAX_SIZE:
+                    raise RuntimeError(f"unexpected layout: base=0x{app_base:08X} max=0x{app_max:08X}")
+                if live_crc != expected_crc:
+                    raise RuntimeError(
+                        f"version mismatch after reboot: device CRC32=0x{live_crc:08X}, "
+                        f"expected 0x{expected_crc:08X}"
+                    )
+                print(
+                    f"Verified live image! CRC32=0x{live_crc:08X}, status={status}",
+                    flush=True,
+                )
                 return True
+        except RuntimeError:
+            raise
         except Exception:
             time.sleep(0.25)
-    print("Warning: board did not re-enumerate within timeout", flush=True)
+    print("ERROR: board did not re-enumerate within timeout (transfer committed, boot unverified)",
+          file=sys.stderr, flush=True)
     return False
 
 
@@ -82,10 +99,15 @@ def main():
     p.add_argument("--port", help="Explicit serial port (/dev/cu.usbmodem*)")
     p.add_argument("--no-wait", action="store_true", help="Do not wait for board to reboot")
     args = p.parse_args()
+    data = Path(args.bin).read_bytes()
+    validate_app_image(data)
+    expected_crc = zlib.crc32(data) & 0xFFFFFFFF
     port = find_port(args.port)
     upload_ota(port, args.bin)
     if not args.no_wait:
-        wait_reconnect(port)
+        ok = wait_reconnect(port, len(data), expected_crc)
+        if not ok:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

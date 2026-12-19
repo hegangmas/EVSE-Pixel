@@ -22,8 +22,15 @@
 #define OTA_RAM_BASE     0x20000000u
 #define OTA_RAM_SIZE     0x00018000u /* 96 KiB */
 
-#define OTA_META_MAGIC   0x4F544131u /* "OTA1" */
-#define OTA_FLAG_PENDING 0x50454E44u /* "PEND" */
+#define OTA_META_MAGIC     0x4F544131u /* "OTA1" */
+#define OTA_FLAG_PENDING   0x50454E44u /* "PEND" */
+#define OTA_FLAG_INSTALLED 0x00000000u /* Cleared via NOR 1->0 fallback */
+
+typedef enum {
+    BOOT_APP_OK = 0,       /* No pending update, or pending update verified & installed */
+    BOOT_SAFE_OLD_APP = 1, /* Staging/meta rejected before touching App (old App intact) */
+    BOOT_RECOVERY_TRAP = 2 /* App modified but incomplete/corrupt; never jump */
+} BootStatus;
 
 typedef struct {
     uint32_t magic;

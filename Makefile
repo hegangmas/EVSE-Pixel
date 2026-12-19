@@ -36,6 +36,19 @@ bc-check:
 	@set -e; sh tests/C/run.sh
 check: bc-check
 
+.PHONY: ota-check
+ota-check:
+	@set -e; mkdir -p build/ota
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -DOTA_MOCK_HW -Ishared -Ifirmware/services/ota firmware/services/ota/ota.c tests/G/test_ota.c -o build/ota/test_ota
+	@set -e; build/ota/test_ota
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -DBOOT_MOCK_HW -Ishared tests/G/test_boot.c -o build/ota/test_boot
+	@set -e; build/ota/test_boot
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ishared -Ifirmware/effects firmware/effects/matrix.c tests/E/test_matrix.c -o build/ota/test_matrix
+	@set -e; build/ota/test_matrix
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ifirmware/services/scheduler tests/G/rgb3_vectors.c -o build/ota/rgb3_vectors
+	@set -e; python tests/G/check_rgb3.py
+check: ota-check
+
 .PHONY: bench-gpio
 bench-gpio:
 	@set -e; cmake -S . -B build/gpio -G Ninja -DCMAKE_TOOLCHAIN_FILE=$(CURDIR)/tools/arm.cmake -DPIXEL_GPIO_VBUS=ON

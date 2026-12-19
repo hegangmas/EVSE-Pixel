@@ -45,6 +45,10 @@ uint32_t ota_stage_crc(uint32_t size) {
     return ota_crc32(stage_mem, size);
 }
 
+uint32_t ota_app_crc(uint32_t size) {
+    return ota_crc32(stage_mem, size);
+}
+
 bool ota_stage_vec_ok(uint32_t size) {
     uint32_t sp, pc;
     memcpy(&sp, stage_mem, 4);

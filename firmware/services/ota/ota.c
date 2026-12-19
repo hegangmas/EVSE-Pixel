@@ -47,17 +47,21 @@ static bool ota_meta_write(const OtaMeta *meta) {
 static uint32_t ota_stage_crc(uint32_t size) {
     return ota_crc32((const uint8_t *)OTA_STAGE_BASE, size);
 }
+static uint32_t ota_app_crc(uint32_t size) {
+    return ota_crc32((const uint8_t *)OTA_APP_BASE, size);
+}
 static bool ota_stage_vec_ok(uint32_t size) {
     uint32_t sp = *(const uint32_t *)OTA_STAGE_BASE;
     uint32_t pc = *(const uint32_t *)(OTA_STAGE_BASE + 4u);
     return ota_vector_valid(sp, pc, size);
 }
 #else
-/* Host mock hooks (defined in tests/OTA/test_ota.c) */
+/* Host mock hooks (defined in tests/G/test_ota.c) */
 bool ota_stage_erase_page(uint32_t addr);
 bool ota_stage_write(uint32_t addr, const uint8_t *src, uint32_t len);
 bool ota_meta_write(const OtaMeta *meta);
 uint32_t ota_stage_crc(uint32_t size);
+uint32_t ota_app_crc(uint32_t size);
 bool ota_stage_vec_ok(uint32_t size);
 void ota_hw_reset(void);
 #endif
@@ -209,4 +213,26 @@ void ota_poll(uint32_t now_ms) {
     if (ota.reboot_pending && (now_ms - ota.reboot_at) >= 150u) {
         ota_hw_reset();
     }
+}
+
+static void put_u32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+uint8_t ota_info(const uint8_t *payload, uint16_t len, uint8_t out[12]) {
+    uint32_t crc = 0u;
+    if (len == 4u && payload) {
+        uint32_t qsize = get_u32(payload);
+        if (qsize < 0x100u || qsize > OTA_APP_SIZE) return 2u;
+        crc = ota_app_crc(qsize);
+    } else if (len != 0u) {
+        return 2u;
+    }
+    put_u32(out, OTA_APP_BASE);
+    put_u32(out + 4u, OTA_APP_SIZE);
+    put_u32(out + 8u, crc);
+    return 0u;
 }

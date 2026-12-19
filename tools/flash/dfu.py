@@ -8,15 +8,31 @@ import subprocess
 
 VID = "28e9:0189"
 BASE = 0x08000000
+BOOT_SIZE = 0x4000
+APP_BASE = BASE + BOOT_SIZE
+APP_MAX = 0x1C000
 PAGE = 2048
 
 
-def validate(data, digest):
-    if not 512 < len(data) <= 256*1024 or hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("unexpected image size or SHA256")
-    sp, pc = struct.unpack_from("<II", data)
-    if sp != 0x20018000 or not pc & 1 or not BASE+64 <= pc < BASE+len(data):
-        raise ValueError("invalid RevA vectors")
+def validate(data, digest, legacy=False):
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("unexpected SHA256")
+    if legacy:
+        if not 512 < len(data) <= 256*1024:
+            raise ValueError("unexpected legacy image size")
+        sp, pc = struct.unpack_from("<II", data)
+        if sp != 0x20018000 or not pc & 1 or not BASE+512 <= pc < BASE+len(data):
+            raise ValueError("invalid legacy RevA vectors")
+        return
+    # Default mode: strict OTA factory combined image (Bootloader@0x08000000 + App@0x08004000).
+    if not BOOT_SIZE + 0x100 <= len(data) <= BOOT_SIZE + APP_MAX:
+        raise ValueError("expected factory image (bootloader + app); single app must use tools/ota.py")
+    bsp, bpc = struct.unpack_from("<II", data, 0)
+    if bsp != 0x20018000 or not (bpc & 1) or not BASE+64 <= bpc < APP_BASE:
+        raise ValueError("invalid bootloader vectors at 0x08000000")
+    asp, apc = struct.unpack_from("<II", data, BOOT_SIZE)
+    if asp != 0x20018000 or not (apc & 1) or not APP_BASE+64 <= apc < BASE+len(data):
+        raise ValueError("invalid app vectors at 0x08004000")
 
 
 def run(*args):
@@ -36,10 +52,10 @@ def identify(path, serial):
         raise ValueError("unrecognized ROM layout, inspect manually")
 
 
-def flash(image, sha256, path, serial, archive, overwrite=False):
+def flash(image, sha256, path, serial, archive, overwrite=False, legacy=False):
     digest, directory = sha256, archive
     data = image.read_bytes()
-    validate(data, digest)
+    validate(data, digest, legacy=legacy)
     identify(path, serial)
     directory.mkdir(mode=0o700)
     source = directory/"image.bin"
@@ -59,7 +75,7 @@ def flash(image, sha256, path, serial, archive, overwrite=False):
     if not overwrite and old != b"\xff"*size:
         raise ValueError("nonblank pages saved, explicit --overwrite required")
     identify(path, serial)
-    validate(source.read_bytes(), digest)
+    validate(source.read_bytes(), digest, legacy=legacy)
     run(*target, "-s", "0x08000000", "-D", str(source))
     if read("verify.bin", len(data)) != data:
         raise IOError("verification failed, stay in DFU")
@@ -74,5 +90,7 @@ if __name__ == "__main__":
     parser.add_argument("--serial", required=True)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--legacy", action="store_true",
+                        help="allow bare v0.3.0 image linked at 0x08000000 (rollback only)")
     parser.add_argument("--write", action="store_true", required=True)
     flash(**{k: v for k, v in vars(parser.parse_args()).items() if k != "write"})

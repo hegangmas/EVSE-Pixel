@@ -85,6 +85,10 @@ static void execute(unsigned n) {
         if (n) err=2;
         else ota_abort();
         break;
+    case 0x24:
+        err=ota_info(p,(uint16_t)n,tx+8);
+        if (!err) count=12;
+        break;
     default: err=1;
     }
     if (r!=OK) err=r==BUSY?3:4;

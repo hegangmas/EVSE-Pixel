@@ -21,6 +21,9 @@ void ota_abort(void) {}
 uint8_t ota_begin(const uint8_t *p, uint16_t n, uint32_t now) { (void)p; (void)n; (void)now; return 3; }
 uint8_t ota_data(const uint8_t *p, uint16_t n, uint32_t now) { (void)p; (void)n; (void)now; return 3; }
 uint8_t ota_commit(uint32_t now) { (void)now; return 3; }
+uint8_t ota_info(const uint8_t *p, uint16_t n, uint8_t out[12]) {
+    (void)p; (void)n; memset(out, 0, 12); return 3;
+}
 Result led_scan(uint32_t now,uint8_t flags[48]) {
     (void)now;
     memset(flags,0,48);

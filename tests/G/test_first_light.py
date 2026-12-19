@@ -68,10 +68,10 @@ def test_dfu(tmp_path, monkeypatch, case):
     monkeypatch.setattr(dfu, "run", mock)
     args = (img, sha256(data).hexdigest(), "1-2", "ABC", tmp_path/"logs")
     if case in ("pass", "overwrite"):
-        dfu.flash(*args, overwrite=case == "overwrite")
+        dfu.flash(*args, overwrite=case == "overwrite", legacy=True)
     else:
         with pytest.raises((ValueError, IOError)):
-            dfu.flash(*args)
+            dfu.flash(*args, legacy=True)
     assert writes == ([data] if case in ("pass", "overwrite", "corrupt") else [])
 
 
@@ -79,5 +79,18 @@ def test_image():
     for image in (bytes(256*1024+1), bytes(1024), bytes(8)):
         with pytest.raises(ValueError):
             dfu.validate(image, sha256(image).hexdigest())
+    # Single app linked at 0x08004000 must be rejected by base DFU validator.
+    single_app = struct.pack("<II", 0x20018000, 0x08004249)+bytes(19168)
     with pytest.raises(ValueError):
-        dfu.validate(struct.pack("<II", 0x20018000, 0x08000201)+bytes(700), "wrong")
+        dfu.validate(single_app, sha256(single_app).hexdigest())
+    # Bare legacy image rejected in default factory mode, accepted only with legacy=True.
+    legacy_app = struct.pack("<II", 0x20018000, 0x08000201)+bytes(700)
+    with pytest.raises(ValueError):
+        dfu.validate(legacy_app, sha256(legacy_app).hexdigest())
+    dfu.validate(legacy_app, sha256(legacy_app).hexdigest(), legacy=True)
+    # Valid factory combined image passes default mode.
+    boot = struct.pack("<II", 0x20018000, 0x08000165)+bytes(876)
+    factory = boot + b"\xff"*(0x4000-len(boot)) + single_app
+    dfu.validate(factory, sha256(factory).hexdigest())
+    with pytest.raises(ValueError):
+        dfu.validate(legacy_app, "wrong", legacy=True)
