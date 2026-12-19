@@ -297,9 +297,14 @@ Result led_scan(uint32_t now,uint8_t flags[48]) {
     static uint32_t started,triggered;
     static bool pending;
     static const uint8_t commands[][2]={
-        {0xfe,0xc5},{0xfd,3},{0,1},{0,5},
+        {0xfe,0xc5},{0xfd,3},
+        // RevA: isolate OSD from deghost bias. Scheduler reinitializes
+        // with the user's setting after completion, abort or recovery.
+        {0x0f,0},{0x10,0},{0,1},{0,5},
         {0xfe,0xc5},{0xfd,0}
     };
+    enum { FIRST_READ=2+sizeof commands/sizeof commands[0],
+           OSD_TRIGGER=FIRST_READ-3 };
     if (!scanning) {
         if (!s.initialized || s.tx_state!=TX_IDLE) return FAULT;
         scanning=true;
@@ -329,15 +334,15 @@ Result led_scan(uint32_t now,uint8_t flags[48]) {
         if (r==FAULT) goto fail;
         if (r==BUSY) return BUSY;
         pending=false;
-        if (scan_step==5) triggered=now;
+        if (scan_step==OSD_TRIGGER) triggered=now;
         scan_step++;
     }
     // Wait at least two complete scan cycles before reading the first bit.
-    if (scan_step==6 && now-triggered<5) return BUSY;
-    if (scan_step<8)
+    if (scan_step==OSD_TRIGGER+1 && now-triggered<5) return BUSY;
+    if (scan_step<FIRST_READ)
         r=bus_write(IS31_ADDR7,commands[scan_step-2],2);
-    else if (scan_step<56)
-        r=bus_read_reg(IS31_ADDR7,0x18+scan_step-8,&flags[scan_step-8]);
+    else if (scan_step<FIRST_READ+48)
+        r=bus_read_reg(IS31_ADDR7,0x18+scan_step-FIRST_READ,&flags[scan_step-FIRST_READ]);
     else {
         led_disable();
         scanning=false;

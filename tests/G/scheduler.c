@@ -5,7 +5,8 @@
 static unsigned retries;
 static bool recover_ok;
 bool led_recover(void) { retries++; return recover_ok; }
-void led_deghost(bool enabled) { (void)enabled; }
+static bool bias;
+void led_deghost(bool enabled) { bias=enabled; }
 Result led_scan(uint32_t now,uint8_t flags[48]) {
     (void)now;
     flags[0]=1;
@@ -114,12 +115,15 @@ int main(void) {
     app_tick(252);
     uint8_t bits[48];
     assert(app_diagnostics(bits)==2 && bits[0]==1);
+    bias=false;
     app_tick(253);
+    assert(bias);
     assert(app_calibrate((Calibration){22,{50,100,100},0})==OK);
     assert(app_calibrate((Calibration){31,{50,100,100},0})==FAULT);
     memset(&frame,128,sizeof frame);
     assert(app_frame(&frame,254)==OK && app_brightness(10)==OK);
     app_tick(270);
+    assert(!bias);
     assert(current==4 && snapshot[0]==22 && snapshot[16]==45);
     app_disconnect();
     app_tick(300);

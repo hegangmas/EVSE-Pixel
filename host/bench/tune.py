@@ -1,5 +1,6 @@
 """POSIX live calibration console for bench.bin. No third-party packages."""
 import argparse
+from contextlib import contextmanager
 from binascii import crc_hqx
 import fcntl
 import json
@@ -94,18 +95,29 @@ class Bench:
         return {"ok": True}
 
 
+@contextmanager
+def connection(port):
+    lock_name = f"pixel-{os.getuid()}-{os.stat(port).st_rdev}.lock"
+    lock = open(Path(tempfile.gettempdir()) / lock_name, "a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        saved = termios.tcgetattr(fd)
+        tty.setraw(fd)
+        try:
+            yield Bench(fd)
+        finally:
+            termios.tcsetattr(fd, termios.TCSANOW, saved)
+    finally:
+        os.close(fd)
+        lock.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", help="explicit serial port, e.g. /dev/cu.usbmodem...")
     args = parser.parse_args()
-    lock_name = f"pixel-{os.getuid()}-{os.stat(args.port).st_rdev}.lock"
-    lock = open(Path(tempfile.gettempdir()) / lock_name, "a")
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    fd = os.open(args.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        saved = termios.tcgetattr(fd)
-        tty.setraw(fd)
-        link = Bench(fd)
+    with connection(args.port) as link:
         try:
             print("status | light 10 | pattern 1..4 | tune 22 100 95 90 1 | scan | off | quit")
             for line in sys.stdin:
@@ -118,13 +130,7 @@ def main():
                 except ValueError as exc:
                     print(exc, file=sys.stderr)
         finally:
-            try:
-                link.command("off")
-            finally:
-                termios.tcsetattr(fd, termios.TCSANOW, saved)
-    finally:
-        os.close(fd)
-        lock.close()
+            link.command("off")
 
 
 if __name__ == "__main__":

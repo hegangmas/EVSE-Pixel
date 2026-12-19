@@ -1,6 +1,6 @@
 # EVSE Pixel · 家充 8×8 RGB 验证板
 
-**RevA / 台架联调 / 待实板验证**　GD32F305RCT6 + IS31FL3733，USB-C 供电，目标 60 FPS。样板待验证。默认 pixel.bin 完成板级初始化后休眠。USB、调光和检测使用独立的 [bench.bin 与电脑调试工具](docs/bench.md)。
+**RevA / v0.2.0 / 首板已点亮**　GD32F305RCT6 + IS31FL3733，USB-C 供电，目标 60 FPS。已在 58a4101 实测 DFU、CDC、RGB 和白平衡。v0.2.0 修改自检后仅完成离线验证。默认 pixel.bin 完成板级初始化后休眠。USB、调光和检测使用独立的 [bench.bin 与电脑调试工具](docs/bench.md)。
 
 |我要做什么|入口|
 |---|---|
@@ -8,6 +8,12 @@
 |看硬件|[投板资料与来源](docs/hardware/README.md) · [原理图工程](docs/hardware/RevA/RevA.epro2) · [按网络标注的连接图](docs/hardware/RevA/schematic.pdf)|
 |写程序|[架构](docs/architecture.md) · [协议](docs/protocol/v1.md) · [接口](shared/ports.h)|
 |接收样板|[上电与验收](docs/bringup.md) · [测量记录](docs/measurements/template.csv)|
+
+## 首板与交接
+
+- [实测结果及固件摘要](docs/first-light.md) · [已知问题](docs/known-issues.md) · [研发复盘](docs/engineering-retrospective.md)
+- [烧录、复测与 AI 调试指南](docs/AI_DEBUG_GUIDE.md) · [机器可读状态](docs/bench-status.json) · [白平衡预设](host/bench/white-balance.json)
+- [下载两个版本和校验文件](https://github.com/hegangmas/EVSE-Pixel/releases/tag/v0.2.0)。复现实测选 board-verified，复测消影修正选 v0.2.0-bench。默认不开灯，不自动烧录。
 
 ## 本机启动
 
@@ -23,7 +29,7 @@ make doctor 检查环境，make build 交叉编译到 build/arm，make sim 使�
 ## 版本计划
 
 - 0.1 离线构建、硬件追溯、映射、模拟器和并行契约。
-- 0.2 厂商启动库、SWD、USB、LED 单灯。首烧前由硬件负责人放行。
+- 0.2 首板 USB 与台架工具，SWD 回退待测。
 - 0.3 四状态动效、命令行、帧推送和实测报告。
 - 0.4 Studio 与面罩体验。量产移植另立评审。
 

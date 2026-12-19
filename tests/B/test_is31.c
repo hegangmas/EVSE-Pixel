@@ -218,6 +218,16 @@ int main(void) {
     Result result=BUSY;
     for (unsigned i=0;i<200 && result==BUSY;++i) result=led_scan(i,flags);
     assert(result==OK && reads==48 && flags[47]==47 && !sdb_enabled);
+    assert(tx_count>=8);
+    const TxRecord *osd=&tx_log[tx_count-8];
+    assert(osd[1].data[1]==3);
+    assert(osd[2].data[0]==15 && osd[2].data[1]==0);
+    assert(osd[3].data[0]==16 && osd[3].data[1]==0);
+    assert(osd[5].data[0]==0 && osd[5].data[1]==5);
+    assert(led_recover());
+    tx_count=0;
+    run_init_to_ok();
+    assert(tx_log[9].data[1]==7 && tx_log[9].data[2]==7);
     assert(led_recover());
     tx_count=0;
     led_deghost(false);

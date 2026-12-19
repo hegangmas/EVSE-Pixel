@@ -1,0 +1,20 @@
+{
+  "board": "RevA",
+  "tested_units": 1,
+  "physical_baseline": {
+    "commit": "58a4101780b129d2e245219ffca04eaa6b25f028",
+    "file": "RevA-58a4101-board-verified.bin",
+    "sha256": "437d9f0575adccc1540218bf9c1a39ae3c69dfd1d8e5c5e4f9c129bd1ef539f4",
+    "bytes": 14612,
+    "readback_equal": true,
+    "dfu": "28e9:0189",
+    "cdc": "1209:0001",
+    "red_short_counts": [64,0,0,64],
+    "deghost": [true,false,false,true]
+  },
+  "release": {"tag":"v0.2.0","board_tested":false,"file":"RevA-v0.2.0-bench.bin"},
+  "preferred_white": "warm-white-v1",
+  "default_profile": "raw",
+  "pending": ["osd_retest","flash_density","swd","power","thermal","optical_fps","diffuser","second_board"],
+  "automatic_flash": false
+}

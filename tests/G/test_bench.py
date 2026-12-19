@@ -1,4 +1,6 @@
 import os
+import sys
+import json
 from pathlib import Path
 import subprocess
 import tty
@@ -35,6 +37,10 @@ def test_virtual_serial(tmp_path):
         assert link.command("status")["submitted"] > 0
         assert link.command("scan") == {"state":"done","open":["D1.R"],"short":["D64.B"]}
         assert link.command("off")["ok"]
+        cli = [sys.executable, "-m", "host.bench.pixel", "--port", os.ttyname(slave)]
+        assert json.loads(subprocess.check_output(cli+["info"]))["protocol"] == 1
+        out = subprocess.check_output(cli+["profile", "--duration", "0.03"])
+        assert json.loads(out.splitlines()[-1])["delta"]["errors"] == 0
     finally:
         peer.terminate()
         peer.wait(timeout=3)
