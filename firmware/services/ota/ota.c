@@ -3,6 +3,26 @@
 #include "flash_layout.h"
 #include <string.h>
 
+typedef struct {
+    uint32_t magic;
+    uint32_t board_id;
+    uint32_t app_base;
+    uint32_t min_size;
+} OtaCapTag;
+
+/* Embedded only in OTA-capable RevA apps (absent from pixel.bin and truncated images). */
+#if defined(__ELF__)
+__attribute__((used, section(".rodata.ota_tag")))
+#else
+__attribute__((used))
+#endif
+const OtaCapTag ota_cap_tag = {
+    OTA_CAP_MAGIC,
+    OTA_CAP_BOARD_REVA,
+    OTA_APP_BASE,
+    0x00001000u
+};
+
 #if defined(__arm__) && !defined(OTA_MOCK_HW)
 #include "../bootloader/fmc.h"
 #define SCB_AIRCR (*(volatile uint32_t *)0xE000ED0Cu)

@@ -1,6 +1,8 @@
-"""Zero-button USB CDC OTA uploader for EVSE-Pixel RevA (v1 opcodes 0x20..0x23)."""
+"""Zero-button USB CDC OTA uploader for EVSE-Pixel RevA (v1 opcodes 0x20..0x24)."""
 import argparse
 import glob
+import hashlib
+import json
 import struct
 import sys
 import time
@@ -11,9 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from host.bench.tune import connection
 
+BOARD = "RevA"
 APP_BASE = 0x08004000
+APP_MIN_SIZE = 0x00001000
 APP_MAX_SIZE = 0x0001C000
 CHUNK_SIZE = 180  # 4-byte offset + 180-byte data = 184 <= 192 v1 payload limit
+OTA_CAP_TAG = struct.pack("<IIII", 0x544F5850, 0x41564552, APP_BASE, APP_MIN_SIZE)
 
 
 def find_port(explicit=None):
@@ -25,22 +30,38 @@ def find_port(explicit=None):
     return ports[0]
 
 
-def validate_app_image(data):
-    if not (0x100 <= len(data) <= APP_MAX_SIZE):
-        raise ValueError(f"App image size {len(data)} out of range 256..{APP_MAX_SIZE}")
+def validate_app_image(data, manifest=None):
+    if not (APP_MIN_SIZE <= len(data) <= APP_MAX_SIZE):
+        raise ValueError(f"App image size {len(data)} out of range {APP_MIN_SIZE}..{APP_MAX_SIZE}")
     sp, pc = struct.unpack_from("<II", data, 0)
     if not (0x20000000 < sp <= 0x20018000 and sp % 8 == 0):
         raise ValueError(f"Invalid initial SP: 0x{sp:08X}")
-    if (pc & 1) == 0 or not (APP_BASE <= (pc & ~1) < APP_BASE + len(data)):
-        raise ValueError(f"Invalid Reset PC: 0x{pc:08X} (expected in 0x{APP_BASE:08X}..0x{APP_BASE+len(data):08X})")
+    if (pc & 1) == 0 or not (APP_BASE + 64 <= (pc & ~1) < APP_BASE + len(data)):
+        raise ValueError(f"Invalid Reset PC: 0x{pc:08X} (expected in 0x{APP_BASE+64:08X}..0x{APP_BASE+len(data):08X})")
+    if OTA_CAP_TAG not in data:
+        raise ValueError("Image lacks RevA OTA capability tag (non-OTA or truncated image)")
+    if manifest is not None:
+        if manifest.get("board") != BOARD:
+            raise ValueError(f"Unexpected board in manifest: {manifest.get('board')}")
+        if manifest.get("type") not in ("ota-app", "factory-ota-combined"):
+            raise ValueError(f"Unexpected image type in manifest: {manifest.get('type')}")
+        app_info = manifest.get("app", manifest)
+        if int(app_info["base"], 16) != APP_BASE:
+            raise ValueError(f"Unexpected app base in manifest: {app_info['base']}")
+        if int(app_info["size"]) != len(data):
+            raise ValueError(f"Image size mismatch: {len(data)} != {app_info['size']}")
+        actual_sha = hashlib.sha256(data).hexdigest()
+        if app_info["sha256"] != actual_sha:
+            raise ValueError(f"Image SHA-256 mismatch: {actual_sha} != {app_info['sha256']}")
+        actual_crc = zlib.crc32(data) & 0xFFFFFFFF
+        if int(app_info["crc32"], 16) != actual_crc:
+            raise ValueError(f"Image CRC32 mismatch: 0x{actual_crc:08X} != {app_info['crc32']}")
 
 
-def upload_ota(port, image_path):
-    data = Path(image_path).read_bytes()
-    validate_app_image(data)
+def upload_ota(port, data, label="image"):
     crc = zlib.crc32(data) & 0xFFFFFFFF
     total = len(data)
-    print(f"OTA {image_path}: {total} bytes, CRC32=0x{crc:08X}, port={port}", flush=True)
+    print(f"OTA {label}: {total} bytes, CRC32=0x{crc:08X}, port={port}", flush=True)
 
     t0 = time.monotonic()
     with connection(port) as dev:
@@ -96,14 +117,16 @@ def wait_reconnect(port, expected_size, expected_crc, timeout=6.0):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("bin", help="App binary linked at 0x08004000")
+    p.add_argument("--manifest", help="Optional release manifest JSON to verify size/SHA-256/CRC32")
     p.add_argument("--port", help="Explicit serial port (/dev/cu.usbmodem*)")
     p.add_argument("--no-wait", action="store_true", help="Do not wait for board to reboot")
     args = p.parse_args()
     data = Path(args.bin).read_bytes()
-    validate_app_image(data)
+    manifest = json.loads(Path(args.manifest).read_text()) if args.manifest else None
+    validate_app_image(data, manifest=manifest)
     expected_crc = zlib.crc32(data) & 0xFFFFFFFF
     port = find_port(args.port)
-    upload_ota(port, args.bin)
+    upload_ota(port, data, label=args.bin)
     if not args.no_wait:
         ok = wait_reconnect(port, len(data), expected_crc)
         if not ok:

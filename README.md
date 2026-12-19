@@ -15,6 +15,13 @@
 - [烧录、复测与 AI 调试指南](docs/AI_DEBUG_GUIDE.md) · [机器可读状态](docs/bench-status.json) · [白平衡预设](host/bench/white-balance.json)
 - [下载两个版本和校验文件](https://github.com/hegangmas/EVSE-Pixel/releases/tag/v0.2.0)。继续联调选 v0.2.0-bench，旧版对照选 board-verified。默认不开灯，不自动烧录。
 
+## Flash 分区对比（旧版 v0.3.0 vs OTA 分支）
+
+| 模式 | `0x08000000` | `0x08004000` | `0x08020000` | `0x0803C000` | 烧录入口 |
+|---|---|---|---|---|---|
+| 旧版 `v0.3.0` | 裸应用（256 KiB） | — | — | — | `dfu.py --legacy`（仅回退） |
+| 新版 OTA | Bootloader（16 KiB） | App（112 KiB） | Staging（112 KiB） | Meta（16 KiB） | 首装 `dfu.py` 合包，日常 `tools/ota.py` |
+
 ## 本机启动
 
 Apple Silicon Mac 需要 Xcode 命令行工具、Python 3.9–3.12、Make 和 curl。首次运行 make setup 安装项目内工具，Arm 工具链下载较大，已配置的主工作区可直接运行以下命令。

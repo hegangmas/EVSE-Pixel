@@ -11,6 +11,7 @@ BASE = 0x08000000
 BOOT_SIZE = 0x4000
 APP_BASE = BASE + BOOT_SIZE
 APP_MAX = 0x1C000
+META_BASE = 0x0803C000
 PAGE = 2048
 
 
@@ -21,8 +22,9 @@ def validate(data, digest, legacy=False):
         if not 512 < len(data) <= 256*1024:
             raise ValueError("unexpected legacy image size")
         sp, pc = struct.unpack_from("<II", data)
-        if sp != 0x20018000 or not pc & 1 or not BASE+512 <= pc < BASE+len(data):
-            raise ValueError("invalid legacy RevA vectors")
+        # Legacy bare v0.3.0 must start below OTA_APP_BASE; rejects 0x08004000 OTA apps.
+        if sp != 0x20018000 or not pc & 1 or not BASE+512 <= pc < min(APP_BASE, BASE+len(data)):
+            raise ValueError("invalid legacy RevA vectors (must start below 0x08004000)")
         return
     # Default mode: strict OTA factory combined image (Bootloader@0x08000000 + App@0x08004000).
     if not BOOT_SIZE + 0x100 <= len(data) <= BOOT_SIZE + APP_MAX:
@@ -62,9 +64,9 @@ def flash(image, sha256, path, serial, archive, overwrite=False, legacy=False):
     source.write_bytes(data)
     target = ("-d", VID, "-p", path, "-S", serial, "-a", "0")
 
-    def read(name, length):
+    def read(name, length, base=BASE):
         out = directory/name
-        run(*target, "-s", f"0x08000000:{length}", "-U", str(out))
+        run(*target, "-s", f"0x{base:08X}:{length}", "-U", str(out))
         result = out.read_bytes()
         if len(result) != length:
             raise IOError("incomplete readback")
@@ -74,6 +76,15 @@ def flash(image, sha256, path, serial, archive, overwrite=False, legacy=False):
     old = read("before.bin", size)
     if not overwrite and old != b"\xff"*size:
         raise ValueError("nonblank pages saved, explicit --overwrite required")
+    if not legacy:
+        # Back up and clear residual OTA metadata so a stale PENDING flag cannot overwrite the fresh app.
+        meta_old = read("meta_before.bin", PAGE, base=META_BASE)
+        if meta_old != b"\xff"*PAGE:
+            blank = directory/"meta_clear.bin"
+            blank.write_bytes(b"\xff"*PAGE)
+            run(*target, "-s", f"0x{META_BASE:08X}", "-D", str(blank))
+            if read("meta_after.bin", PAGE, base=META_BASE) != b"\xff"*PAGE:
+                raise IOError("failed to clear OTA metadata page at 0x0803C000")
     identify(path, serial)
     validate(source.read_bytes(), digest, legacy=legacy)
     run(*target, "-s", "0x08000000", "-D", str(source))

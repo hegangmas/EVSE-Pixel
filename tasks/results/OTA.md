@@ -2,52 +2,51 @@
 
 - **基线**：`main` / `v0.3.0`（`bf314e9`）
 - **合入来源**：`task/ota`（`852ba66`），保留数字雨 Gamma 2.2 + 三档 RGB3 逐灯补偿（无时间抖动），保留壁炉自身暖色风格（`{100, 42, 22}`，不走 RGB3），原始 `STREAM` 推帧与诊断绕过 RGB3。
-- **状态**：离线整改与自动化测试全部通过，待 Codex 独立复核及实板验收（暂未合入 `main`，未对实板重新烧录）。
+- **二次复核整改**：已逐项修复 [795fb6f 复核报告] 指出的全部 4 项问题，并补充自动化回归。暂未合入 `main`。
 
 ## 分区表（严格在 256 KiB 内）
 
 | 区域 | 地址 | 大小 | 说明 |
 |---|---|---:|---|
-| Bootloader | `0x08000000` | 16 KiB | 永不自我擦写；校验、搬运、安全关灯 |
+| Bootloader | `0x08000000` | 16 KiB | 永不自我擦写；校验、搬运、持久化 `INSTALLING` 状态、安全关灯 |
 | App | `0x08004000` | 112 KiB | 运行固件（`Reset_Handler` 设 `VTOR` 并 `cpsie i`） |
 | Staging | `0x08020000` | 112 KiB | USB CDC OTA 暂存区（不保证保留上一版） |
-| Meta | `0x0803C000` | 16 KiB | `OtaMeta` 标志、长度、CRC32 |
+| Meta | `0x0803C000` | 16 KiB | `OtaMeta` 标志（`PENDING` → `INSTALLING` → 擦除/`0`）、长度、CRC32 |
 
-## 逐项整改对应
+## 二次复核 4 项问题修复说明
 
-### P0-1 · 首次安装与后续升级隔离
-- [tools/flash/dfu.py](../../tools/flash/dfu.py)：默认 `validate()` 仅放行 **Bootloader+App 首装合包**（校验 `0x08000000` 引导向量严格 `< 0x08004000` 且 `0x08004000` 应用向量合法），**已拒绝** `matrix.bin`、`fireplace.bin` 等单应用及旧版裸镜像；旧版 `v0.3.0` 回退需显式 `--legacy`。不接触选项字节。
-- [tools/package_ota.py](../../tools/package_ota.py)：新增首装打包与 manifest 生成脚本，校验板型（`RevA`）、地址、长度、两套向量与 SHA-256。
-- [tools/ota.py](../../tools/ota.py)：严格拦截错板型/旧版裸应用（`pc < 0x08004000`）、非 Thumb 奇地址、截断（`< 256 B`）、超长（`> 112 KiB`）及异常 SP。
+1. **回退模式严格拒绝 `0x08004000` 应用**：[tools/flash/dfu.py](../../tools/flash/dfu.py) 的 `legacy=True` 现强制要求 `0x08000200 <= pc < 0x08004000`，已拒绝 `matrix.bin`、`fireplace.bin`、`bench.bin`；仅放行旧版裸 `v0.3.0`。
+2. **首装及救援自动备份并清除 `0x0803C000` 残留 `PENDING`**：[tools/flash/dfu.py](../../tools/flash/dfu.py) 在非 legacy 写入前读取并备份 `meta_before.bin`；若非全 `0xFF` 则擦写 `0x0803C000` 并回读断言 `meta_after.bin == 0xFF * 2048`，失败即中止，避免旧暂存包覆盖新装应用。不接触选项字节。
+3. **跨重启持久 `INSTALLING` 状态防半擦写跳转**：[shared/flash_layout.h](../../shared/flash_layout.h) 与 [firmware/bootloader/boot.c](../../firmware/bootloader/boot.c) 在擦除 App 第 0 页前先通过 NOR `1→0` 将 `flags` 置为 `OTA_FLAG_INSTALLING`（`header_crc32` 不覆盖可变 `flags` 字）。下次重启若仍为 `INSTALLING` 且暂存损坏，返回 `BOOT_RECOVERY_TRAP`（绝不跳转半擦写 App）；若清 `Meta` 擦页与备用 `0` 写同时失败，同样返回 `BOOT_RECOVERY_TRAP`。
+4. **OTA 能力标记与发布包清单校验**：[firmware/services/ota/ota.c](../../firmware/services/ota/ota.c) 内置 16 B `ota_cap_tag`（`PXOT`/`REVA`/`0x08004000`/`0x1000`）；[tools/ota.py](../../tools/ota.py) 强制校验该标记并支持 `--manifest` 核对板型、类型、基址、完整长度、SHA-256 与 CRC32，校验与发送共用同一份内存数据，已拒绝 `pixel.bin` 与截断镜像 `matrix.bin[:2048]`。
+5. **RGB3 可选公共入口**：[firmware/services/scheduler/rgb3.h](../../firmware/services/scheduler/rgb3.h) 新增可选 `rgb3_apply_buffer()`（无时间抖动），仍仅 `PIXEL_BOOT_MATRIX` 的 `PLUG` 路径启用。
 
-### P0-2 · 安装失败与断电恢复
-- [shared/flash_layout.h](../../shared/flash_layout.h)、[firmware/bootloader/boot.c](../../firmware/bootloader/boot.c)：引入 `BootStatus`（`BOOT_APP_OK` / `BOOT_SAFE_OLD_APP` / `BOOT_RECOVERY_TRAP`）与 `OTA_FLAG_INSTALLED`（`0x00000000` NOR `1→0` 回退）。
-  - 暂存 CRC32/向量校验失败时不触碰旧 App（`BOOT_SAFE_OLD_APP`）；
-  - App 擦写或全包回读校验失败时保留 `PENDING` 与 `Staging`，进入 `boot_trap()` 关灯停机（**绝不跳转半擦写 App**）；
-  - 清除 `Meta` 擦页失败时回退将 `flags` 写 `0`（避免每次重启无限重擦 App）。
-- [tests/G/test_boot.c](../../tests/G/test_boot.c)：7/7 故障注入场景通过（正常启动、暂存损坏、坏向量、擦除失败、写入中断后上电重试恢复、回读不一致、清标记失败防重擦）。
+## 产物清单与 SHA-256（本次构建实测值）
 
-### P1 · 升级确认、灯效与自动化测试
-- 新增只读协议 `0x24 OTA_INFO`：重启重连后实时计算运行区 `OTA_APP_BASE` 的 CRC32；[tools/ota.py](../../tools/ota.py) 对超时或 CRC 不匹配均返回非零退出码，严格区分“传输已提交”与“新版本启动并校验通过”。
-- `Makefile` 新增 `ota-check` 并接入 `make check`，自动执行 `test_ota`、`test_boot`、`test_matrix` 及 `rgb3_vectors`（`tests/G/check_rgb3.py` 纯标准库全量断言 `4,964,352` 组，`max_err = 0.5127 <= 1.0`）。
-- 新增 `tests/G/test_ota_tools.py` 覆盖首装打包、DFU 拒绝单应用、OTA 负例与超时/错 CRC 退出码。
-
-## 产物清单与 SHA-256
-
-| 文件 | 大小 | SHA-256 | 用途 |
+| 文件 | 字节数 | SHA-256 | 用途 |
 |---|---:|---|---|
-| `build/arm/bootloader.bin` | 952 B | `7d054a788d663aeed5161562c4aac2d2e5ae1f97dcbac86eacda94fc8c53aaea` | 16 KiB 引导程序（`0x08000000`） |
-| `build/arm/matrix.bin` | 19,284 B | `aa912def281267362066e774928cd26a7c8a5663df242e7a2f28f1351f03fb59` | 数字雨 + RGB3 三档补偿（`0x08004000`，OTA 用） |
-| `build/arm/fireplace.bin` | 17,824 B | `a3e74b47d04a9f816ae7118348cbe2c0ba24cbc469c6efa85ab5891a9964f745` | 默认壁炉暖色（`0x08004000`，OTA 用） |
-| `build/arm/bench.bin` | 16,948 B | `c7eef83a2b83ce1f2ab89e6020e0ae4f49fe39a698add58fded4139633fee648` | 台架调试固件（`0x08004000`，OTA 用） |
-| `build/arm/factory-matrix.bin` | 35,668 B | `0a1ae256809c333896588559352bd08b9d9097561601af39c2644ad51e8319a6` | 首次安装完整镜像（DFU 写入 `0x08000000`） |
+| `build/arm/bootloader.bin` | 1,008 B | `686d8c9bb814ada8e22f6f9d0afc04d4d934dae7bc2d6efbd809d124b423e54e` | 16 KiB 引导程序（`0x08000000`） |
+| `build/arm/matrix.bin` | 19,304 B | `1a66e6ba25ae246a5add596507c5dfbe3e1bb72fdc17d34a0b9cf33b3b15621d` | 数字雨 + RGB3 三档补偿（`0x08004000`，OTA 用） |
+| `build/arm/fireplace.bin` | 17,952 B | `184c53045454a02387273de9118b922e5297661398f3e90c9d1bdfbead0021cc` | 默认壁炉暖色（`0x08004000`，OTA 用） |
+| `build/arm/bench.bin` | 17,076 B | `43836afb5cc3041f02da627ddc6a64c618a734f54e3d5fa417387050b8ac1d1f` | 台架调试固件（`0x08004000`，OTA 用） |
+| `build/arm/factory-matrix.bin` | 35,688 B | `129b937dfff35285abe3effaa2f32ce306e24b016a04ca71887e1dd80a69dfb1` | 首次安装完整镜像（DFU 写入 `0x08000000`） |
 
-## 复现命令与结果
+## 验证结果（离线模拟 vs 实板待测）
 
-- `make check`：全部通过（2 CTest、21 pytest、A/B/C/GPIO/OTA/Bootloader 7 项故障注入/Matrix/RGB3 全量校验/文档与向量校验）。
-- DFU 负例复现脚本：`matrix.bin` 与 `fireplace.bin` 均被 `dfu.validate()` 拒绝（`invalid bootloader vectors at 0x08000000`）。
+### 离线模拟与自动化回归（已通过）
+- `make check`：2 CTest、22 pytest（含 `test_dfu_clears_stale_meta`、DFU/OTA 负例与 `OTA_INFO` CRC/超时退出码）、A/B/C/GPIO、`test_ota`、**`test_boot` 9/9 故障注入**（含半擦写后暂存损坏、擦元页与备用写双失败）、`test_matrix`、`check_rgb3.py`（`4,964,352` 组 `max_err=0.5127 <= 1.0`）、文档与向量校验全部通过。
+- 镜像分类矩阵校验（7 类镜像 × 3 入口）：
+  - `factory` → 仅 `factory=YES`
+  - `matrix` / `fireplace` / `bench` → 仅 `ota=YES`（DFU `factory` 与 `legacy` 均拒绝）
+  - `pixel` / `cut`（`matrix.bin[:2048]`） → 全部拒绝
+  - `old`（模拟 `v0.3.0` 裸镜像 `pc=0x08000249`） → 仅 `legacy=YES`
 
-## 待实板验收与救援说明
+### 实板待测（本次未重新烧录）
+- 本次整改镜像的首装写入与分区回读（含残留 `0x0803C000` 元数据清除实测）；
+- `matrix.bin`（含 RGB3）↔ `fireplace.bin` 双向有线 OTA 与 `0x24 OTA_INFO` 实板校验；
+- 搬运中途真实断电重试恢复；
+- `--legacy` 回退原版 `v0.3.0` 实板演练。
 
-- **待实测**：本次整改镜像的实板首装与分区回读、`matrix.bin`（含 RGB3）↔ `fireplace.bin` 双向 OTA + `0x24 OTA_INFO` 实板校验、搬运中途断电上电恢复、以及 `--legacy` 回退 `v0.3.0` 演练。
-- **救援方式**：`Staging` 不保证保留上一版固件。若新应用无法正常启动，按住 `SW1 (BOOT)` 并短按 `SW2 (RESET)` 进入 ROM DFU，使用 `dfu.py` 重刷已验证的 `factory-*.bin`（或带 `--legacy` 回退 `v0.3.0`）。
+## 救援说明
+
+`Staging` 不保证保留上一版固件。若新应用无法正常启动，按住 `SW1 (BOOT)` 并短按 `SW2 (RESET)` 进入 ROM DFU，使用 `dfu.py` 重刷已验证的 `factory-*.bin`（工具会自动备份并清除 `0x0803C000`），或显式加 `--legacy` 回退原版 `v0.3.0`。

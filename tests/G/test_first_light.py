@@ -79,10 +79,12 @@ def test_image():
     for image in (bytes(256*1024+1), bytes(1024), bytes(8)):
         with pytest.raises(ValueError):
             dfu.validate(image, sha256(image).hexdigest())
-    # Single app linked at 0x08004000 must be rejected by base DFU validator.
+    # Single app linked at 0x08004000 must be rejected by BOTH factory and legacy DFU modes.
     single_app = struct.pack("<II", 0x20018000, 0x08004249)+bytes(19168)
     with pytest.raises(ValueError):
         dfu.validate(single_app, sha256(single_app).hexdigest())
+    with pytest.raises(ValueError):
+        dfu.validate(single_app, sha256(single_app).hexdigest(), legacy=True)
     # Bare legacy image rejected in default factory mode, accepted only with legacy=True.
     legacy_app = struct.pack("<II", 0x20018000, 0x08000201)+bytes(700)
     with pytest.raises(ValueError):
@@ -94,3 +96,40 @@ def test_image():
     dfu.validate(factory, sha256(factory).hexdigest())
     with pytest.raises(ValueError):
         dfu.validate(legacy_app, "wrong", legacy=True)
+
+
+def test_dfu_clears_stale_meta(tmp_path, monkeypatch):
+    boot = struct.pack("<II", 0x20018000, 0x08000165)+bytes(876)
+    app = struct.pack("<II", 0x20018000, 0x08004249)+bytes(4088)
+    factory = boot + b"\xff"*(0x4000-len(boot)) + app
+    img = tmp_path/"factory.bin"
+    img.write_bytes(factory)
+    meta_cleared = False
+    writes = []
+
+    def mock(*args):
+        nonlocal meta_cleared
+        if args == ("-l",):
+            return ('Found DFU: [28e9:0189] path="1-2", alt=0, '
+                    'name="@Internal Flash  /0x08000000/512*002Kg", serial="ABC"\n')
+        addr = args[9]
+        if args[-2] == "-D":
+            payload = Path(args[-1]).read_bytes()
+            writes.append((addr, len(payload)))
+            if addr == "0x0803C000" and payload == b"\xff"*2048:
+                meta_cleared = True
+        else:
+            if addr.startswith("0x0803C000:"):
+                Path(args[-1]).write_bytes(b"\xff"*2048 if meta_cleared else b"\x01"*2048)
+            elif writes and writes[-1][0] == "0x08000000":
+                Path(args[-1]).write_bytes(factory)
+            else:
+                length = int(addr.split(":")[1])
+                Path(args[-1]).write_bytes(b"\xff"*length)
+
+    monkeypatch.setattr(dfu, "run", mock)
+    dfu.flash(img, sha256(factory).hexdigest(), "1-2", "ABC", tmp_path/"logs")
+    assert writes[0] == ("0x0803C000", 2048)
+    assert writes[1] == ("0x08000000", len(factory))
+    assert (tmp_path/"logs"/"meta_before.bin").read_bytes() == b"\x01"*2048
+    assert (tmp_path/"logs"/"meta_after.bin").read_bytes() == b"\xff"*2048

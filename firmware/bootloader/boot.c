@@ -36,8 +36,8 @@ static bool boot_erase_page(uint32_t addr) { return fmc_erase_page(addr); }
 static bool boot_prog_bytes(uint32_t addr, const uint8_t *src, uint32_t len) {
     return fmc_program_bytes(addr, src, len);
 }
-static bool boot_mark_installed_fallback(void) {
-    return fmc_program_word(OTA_META_BASE + (uint32_t)offsetof(OtaMeta, flags), OTA_FLAG_INSTALLED);
+static bool boot_set_flag(uint32_t flag) {
+    return fmc_program_word(OTA_META_BASE + (uint32_t)offsetof(OtaMeta, flags), flag);
 }
 #else
 /* Host fault-injection hooks (provided by tests/G/test_boot.c). */
@@ -48,7 +48,7 @@ void boot_fmc_unlock(void);
 void boot_fmc_lock(void);
 bool boot_erase_page(uint32_t addr);
 bool boot_prog_bytes(uint32_t addr, const uint8_t *src, uint32_t len);
-bool boot_mark_installed_fallback(void);
+bool boot_set_flag(uint32_t flag);
 #endif
 
 static uint32_t read_u32_le(const uint8_t *p) {
@@ -62,28 +62,47 @@ static BootStatus install_pending_image(void) {
     const OtaMeta *meta = boot_read_meta();
     if (meta->magic != OTA_META_MAGIC) return BOOT_APP_OK;
     if (meta->flags == OTA_FLAG_INSTALLED) return BOOT_APP_OK;
-    if (meta->flags != OTA_FLAG_PENDING) return BOOT_SAFE_OLD_APP;
-    if (meta->header_crc32 != ota_meta_header_crc(meta)) return BOOT_SAFE_OLD_APP;
+
+    bool was_installing = (meta->flags == OTA_FLAG_INSTALLING);
+    if (!was_installing && meta->flags != OTA_FLAG_PENDING) {
+        return BOOT_RECOVERY_TRAP;
+    }
+    if (meta->header_crc32 != ota_meta_header_crc(meta)) {
+        return was_installing ? BOOT_RECOVERY_TRAP : BOOT_SAFE_OLD_APP;
+    }
 
     uint32_t size = meta->image_size;
-    if (size < 0x100u || size > OTA_APP_SIZE) return BOOT_SAFE_OLD_APP;
+    if (size < 0x100u || size > OTA_APP_SIZE) {
+        return was_installing ? BOOT_RECOVERY_TRAP : BOOT_SAFE_OLD_APP;
+    }
 
     const uint8_t *stage = boot_stage_ptr();
-    if (ota_crc32(stage, size) != meta->image_crc32) return BOOT_SAFE_OLD_APP;
+    if (ota_crc32(stage, size) != meta->image_crc32) {
+        /* If a previous boot already started erasing App, never boot half-written App. */
+        return was_installing ? BOOT_RECOVERY_TRAP : BOOT_SAFE_OLD_APP;
+    }
 
     uint32_t stage_sp = read_u32_le(stage);
     uint32_t stage_pc = read_u32_le(stage + 4u);
-    if (!ota_vector_valid(stage_sp, stage_pc, size)) return BOOT_SAFE_OLD_APP;
-
-    uint32_t pages = (size + OTA_PAGE_SIZE - 1u) / OTA_PAGE_SIZE;
-    bool app_modified = false;
-    bool ok = false;
+    if (!ota_vector_valid(stage_sp, stage_pc, size)) {
+        return was_installing ? BOOT_RECOVERY_TRAP : BOOT_SAFE_OLD_APP;
+    }
 
     boot_fmc_unlock();
+    if (!was_installing) {
+        /* Persist INSTALLING (NOR 1->0) BEFORE erasing page 0 of App. */
+        if (!boot_set_flag(OTA_FLAG_INSTALLING)) {
+            boot_fmc_lock();
+            return BOOT_SAFE_OLD_APP;
+        }
+    }
+
+    uint32_t pages = (size + OTA_PAGE_SIZE - 1u) / OTA_PAGE_SIZE;
+    bool ok = false;
+
     for (unsigned attempt = 0; attempt < 2u && !ok; ++attempt) {
         ok = true;
         for (uint32_t p = 0u; p < pages; ++p) {
-            app_modified = true;
             if (!boot_erase_page(OTA_APP_BASE + p * OTA_PAGE_SIZE)) {
                 ok = false;
                 break;
@@ -98,17 +117,17 @@ static BootStatus install_pending_image(void) {
     }
 
     if (ok) {
-        /* Clear PENDING only after full App CRC passes; fall back to 1->0 word clear if erase fails. */
-        if (!boot_erase_page(OTA_META_BASE)) {
-            (void)boot_mark_installed_fallback();
+        bool cleared = boot_erase_page(OTA_META_BASE);
+        if (!cleared) {
+            cleared = boot_set_flag(OTA_FLAG_INSTALLED);
         }
         boot_fmc_lock();
-        return BOOT_APP_OK;
+        return cleared ? BOOT_APP_OK : BOOT_RECOVERY_TRAP;
     }
 
     boot_fmc_lock();
-    /* Keep Meta PENDING and Staging intact so the next power-on retries cleanly. */
-    return app_modified ? BOOT_RECOVERY_TRAP : BOOT_SAFE_OLD_APP;
+    /* Leave INSTALLING in Meta and Staging intact so next power-on retries safely. */
+    return BOOT_RECOVERY_TRAP;
 }
 
 #ifndef BOOT_MOCK_HW

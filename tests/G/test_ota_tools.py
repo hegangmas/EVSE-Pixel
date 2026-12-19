@@ -12,8 +12,11 @@ def make_boot():
     return struct.pack("<II", 0x20018000, 0x08000165) + bytes(876)
 
 
-def make_app(size=4096, pc=0x08004249):
-    return struct.pack("<II", 0x20018000, pc) + bytes(size - 8)
+def make_app(size=4096, pc=0x08004249, with_tag=True):
+    body = bytearray(size - 8)
+    if with_tag and size >= 4096:
+        body[-len(ota.OTA_CAP_TAG):] = ota.OTA_CAP_TAG
+    return struct.pack("<II", 0x20018000, pc) + bytes(body)
 
 
 def test_package_and_dfu_separation(tmp_path):
@@ -62,11 +65,32 @@ def test_ota_validate_negatives():
     with pytest.raises(ValueError):
         ota.validate_app_image(make_app(size=0x1C001, pc=0x08004249))
     # Wrong SP
-    bad_sp = struct.pack("<II", 0x20020000, 0x08004249) + bytes(1024)
+    bad_sp = struct.pack("<II", 0x20020000, 0x08004249) + bytes(4088)
     with pytest.raises(ValueError):
         ota.validate_app_image(bad_sp)
-    # Valid
-    ota.validate_app_image(make_app())
+    # Missing OTA capability tag (e.g., pixel.bin or truncated image)
+    with pytest.raises(ValueError):
+        ota.validate_app_image(make_app(size=4096, with_tag=False))
+    with pytest.raises(ValueError):
+        ota.validate_app_image(make_app(size=4096)[:2048])
+    # Valid with matching manifest
+    valid = make_app()
+    ota.validate_app_image(valid)
+    manifest = {
+        "board": "RevA",
+        "type": "ota-app",
+        "base": "0x08004000",
+        "size": len(valid),
+        "sha256": hashlib.sha256(valid).hexdigest(),
+        "crc32": f"0x{zlib.crc32(valid) & 0xFFFFFFFF:08X}",
+    }
+    ota.validate_app_image(valid, manifest=manifest)
+    bad_manifest = dict(manifest, board="RevB")
+    with pytest.raises(ValueError):
+        ota.validate_app_image(valid, manifest=bad_manifest)
+    bad_manifest = dict(manifest, sha256="0" * 64)
+    with pytest.raises(ValueError):
+        ota.validate_app_image(valid, manifest=bad_manifest)
 
 
 def test_ota_wait_reconnect_checks_crc_and_timeout(monkeypatch):
