@@ -5,7 +5,11 @@
 #include <string.h>
 
 enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM };
+#ifdef PIXEL_MULTI_EFFECT
+enum { GCC_LIMIT=0xC0, TX_TIMEOUT=30 };
+#else
 enum { GCC_LIMIT=0x20, TX_TIMEOUT=30 };
+#endif
 static const uint8_t gamma_lut[21][33]={
 #include "gamma.inc"
 };
@@ -46,12 +50,11 @@ void app_init(const AppPorts *ports, uint32_t now) {
         {22,{100, 36, 26},1}, /* 3: Plasma (saturated indigo/cyan/magenta/gold) */
         {22,{100, 30, 22},1}, /* 4: Lava Lamp (deep violet + coral-gold wax) */
         {22,{100, 36, 26},1}, /* 5: Fireworks (vivid burst colors) */
-        {10,{100,100,100},1}, /* 6: Raw full white (uncalibrated 255,255,255) */
     };
     uint8_t fx = effect_selected();
     app.cal = fx < (sizeof fx_cal / sizeof fx_cal[0]) ? fx_cal[fx] : fx_cal[0];
     app.mode=PLUG;
-    app.brightness=fx == 6 ? 100 : 70;
+    app.brightness=70;
     app.start=now;
 #elif defined(PIXEL_BOOT_MATRIX)
     app.cal=(Calibration){22,{100,100,100},1};
@@ -206,8 +209,8 @@ static void schedule(uint32_t now) {
     uint8_t *out=app.pwm[app.next];
     unsigned eff_bri = app.brightness;
 #ifdef PIXEL_MULTI_EFFECT
-    /* Smooth 320ms cubic ease-in after boot/RESET switch (skip for raw white). */
-    if (app.mode==PLUG && eff_bri && effect_selected()!=6) {
+    /* Smooth 320ms cubic ease-in after boot/RESET switch. */
+    if (app.mode==PLUG && eff_bri) {
         uint32_t age = now - app.start;
         if (age < 320u) {
             uint32_t u = (age * 256u) / 320u;
@@ -227,11 +230,6 @@ static void schedule(uint32_t now) {
                     uint8_t *v=&f.rgb[y][x][c];
                     unsigned pwm=gamma_eval(curve,*v);
 #ifdef PIXEL_MULTI_EFFECT
-                    // Raw full white: bypass gamma, gain, and rgb3 completely.
-                    if (app.mode==PLUG && effect_selected()==6) {
-                        *v=255u;
-                        continue;
-                    }
                     // Preserve raw diagnostics and host-streamed frames.
                     if (app.mode==PLUG && effect_selected()==0)
                         pwm=rgb3_pwm(pwm,eff_bri,8*y+x,c);
