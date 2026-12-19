@@ -19,3 +19,11 @@
 基线 58a4101，交付提交由 v0.2.0 标签定位。make check 通过，包含 2 项 CTest、18 项 pytest、A/B/C 模块、两种 USB 配置、虚拟串口、DFU 模拟、硬件快照及文档校验。首次 pytest 收集时新旧文件重名，已改名后重跑。未对实物重新烧录。H/B 接手对照复测，A/C 复核容量、SWD 与重连。见[调试指南](../../docs/AI_DEBUG_GUIDE.md)。
 
 v0.2.0 发布后补测，固件提交 3612089。DFU 回读、CDC 和四次自检通过。扫描切换丢帧 7，后续稳定。H 接手目视复核。详见[首板记录](../../docs/first-light.md)。
+
+## RevA 2026-12-19 · Matrix RGB3
+
+Based on task/matrix 30b3b54. Only the matrix.bin PLUG effect applies this board's per-LED RGB gains after gamma, before global scaling. No temporal dithering. Raw USB frames and diagnostics bypass the table. Brightness 3/10/50 anchors use log interpolation with clamped ends. Default brightness remains 100 (GCC 32), so boot uses the 50% anchor. Recalibrate for another board or diffuser.
+
+Source: tests/G/reva_rgb3.npy contains seven [64,3] arrays for 1/3/5/10/25/50/100%. Regenerate with Python + NumPy: python3 tests/G/generate_rgb3.py tests/G/reva_rgb3.npy. D1 first, channels R,G,B. First anchor pools 1/3/5 measurements, middle uses 10, last pools 25/50/100. Camera-derived relative prototype coefficients only.
+
+make check passed. Host rgb3_vectors.c compared all 101 x 64 x 3 x 256 cases to floating point, <=1 PWM code deviation. Original image matched before programming. Matrix binary 17756 bytes SHA256 d38c44045502c102f9e5f9fbb35d08ec60920bbb13ed67e60a8522b7750f9620 verified by DFU readback.

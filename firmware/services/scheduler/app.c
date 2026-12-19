@@ -1,4 +1,7 @@
 #include "ports.h"
+#ifdef PIXEL_BOOT_MATRIX
+#include "rgb3.h"
+#endif
 #include <string.h>
 
 enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM };
@@ -181,7 +184,13 @@ static void schedule(uint32_t now) {
             for (unsigned x=0;x<8;x++)
                 for (unsigned c=0;c<3;c++) {
                     uint8_t *v=&f.rgb[y][x][c];
-                    unsigned scaled=curve[*v]*desired*app.cal.gain[c];
+                    unsigned pwm=curve[*v];
+#ifdef PIXEL_BOOT_MATRIX
+                    // Preserve raw diagnostics and host-streamed frames.
+                    if (app.mode==PLUG)
+                        pwm=rgb3_pwm(pwm,app.brightness,8*y+x,c);
+#endif
+                    unsigned scaled=pwm*desired*app.cal.gain[c];
                     *v=(scaled+divisor/2)/divisor;
                 }
     }
