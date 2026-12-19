@@ -67,8 +67,8 @@ static bool ota_meta_write(const OtaMeta *meta) {
 static uint32_t ota_stage_crc(uint32_t size) {
     return ota_crc32((const uint8_t *)OTA_STAGE_BASE, size);
 }
-static uint32_t ota_app_crc(uint32_t size) {
-    return ota_crc32((const uint8_t *)OTA_APP_BASE, size);
+static const uint8_t *ota_app_ptr(void) {
+    return (const uint8_t *)OTA_APP_BASE;
 }
 static bool ota_stage_vec_ok(uint32_t size) {
     uint32_t sp = *(const uint32_t *)OTA_STAGE_BASE;
@@ -81,7 +81,7 @@ bool ota_stage_erase_page(uint32_t addr);
 bool ota_stage_write(uint32_t addr, const uint8_t *src, uint32_t len);
 bool ota_meta_write(const OtaMeta *meta);
 uint32_t ota_stage_crc(uint32_t size);
-uint32_t ota_app_crc(uint32_t size);
+const uint8_t *ota_app_ptr(void);
 bool ota_stage_vec_ok(uint32_t size);
 void ota_hw_reset(void);
 #endif
@@ -242,17 +242,32 @@ static void put_u32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24);
 }
 
+static uint32_t info_size, info_off, info_crc;
+
 uint8_t ota_info(const uint8_t *payload, uint16_t len, uint8_t out[12]) {
-    uint32_t crc = 0u;
+    info_off = info_size = 0u;
+    info_crc = 0xffffffffu;
     if (len == 4u && payload) {
-        uint32_t qsize = get_u32(payload);
-        if (qsize < 0x100u || qsize > OTA_APP_SIZE) return 2u;
-        crc = ota_app_crc(qsize);
+        uint32_t size = get_u32(payload);
+        if (size < 0x100u || size > OTA_APP_SIZE) return 2u;
+        info_size = size;
     } else if (len != 0u) {
         return 2u;
     }
     put_u32(out, OTA_APP_BASE);
     put_u32(out + 4u, OTA_APP_SIZE);
-    put_u32(out + 8u, crc);
     return 0u;
+}
+
+// Bound each work slice so the LED bus is serviced between CRC updates.
+bool ota_info_step(uint8_t out[12]) {
+    uint32_t n = info_size - info_off;
+    if (n > 8u) n = 8u; // I2C polling drains one byte per loop.
+    if (n) {
+        info_crc = ota_crc32_update(info_crc, ota_app_ptr() + info_off, n);
+        info_off += n;
+    }
+    if (info_off != info_size) return false;
+    put_u32(out + 8u, ~info_crc);
+    return true;
 }

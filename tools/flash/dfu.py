@@ -14,6 +14,13 @@ APP_BASE = BASE + BOOT_SIZE
 APP_MAX = 0x1C000
 META_BASE = 0x0803C000
 PAGE = 2048
+# A larger bootloader can also have a reset vector above BASE+512.
+# Only previously verified bare images may use the legacy rollback path.
+LEGACY_DIGESTS = frozenset({
+    "d38c44045502c102f9e5f9fbb35d08ec60920bbb13ed67e60a8522b7750f9620",
+    "437d9f0575adccc1540218bf9c1a39ae3c69dfd1d8e5c5e4f9c129bd1ef539f4",
+    "3a87082701ad30ca7e1ee5dad204bc546a3f5d6f594b0ce66fa5d45e3e551064",
+})
 
 
 def boot_info(boot):
@@ -47,6 +54,8 @@ def validate(data, digest, legacy=False, boot_manifest=None):
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("unexpected SHA256")
     if legacy:
+        if digest not in LEGACY_DIGESTS:
+            raise ValueError("not an approved RevA rollback image")
         if not 512 < len(data) <= 256*1024:
             raise ValueError("unexpected legacy image size")
         sp, pc = struct.unpack_from("<II", data)

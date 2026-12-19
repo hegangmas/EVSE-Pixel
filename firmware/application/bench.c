@@ -25,6 +25,15 @@ static void discard(unsigned n) {
     used-=n;
     memmove(rx,rx+n,used);
 }
+static bool info_pending;
+static void reply(unsigned count) {
+    tx[6]=count; tx[7]=0;
+    uint16_t sum=crc(tx+2,count+6);
+    tx[8+count]=sum;
+    tx[9+count]=sum>>8;
+    total=count+10;
+    sent=0;
+}
 static void execute(unsigned n) {
     const uint8_t *p=rx+8;
     unsigned count=0;
@@ -87,21 +96,16 @@ static void execute(unsigned n) {
         break;
     case 0x24:
         err=ota_info(p,(uint16_t)n,tx+8);
-        if (!err) count=12;
+        if (!err) { info_pending=true; return; }
         break;
     default: err=1;
     }
     if (r!=OK) err=r==BUSY?3:4;
     if (err) { tx[3]=255; tx[8]=err; count=1; }
-    tx[6]=count; tx[7]=0;
-    uint16_t sum=crc(tx+2,count+6);
-    tx[8+count]=sum;
-    tx[9+count]=sum>>8;
-    total=count+10;
-    sent=0;
+    reply(count);
 }
 static void parse(bool expired) {
-    while (used && sent==total) {
+    while (used && !info_pending && sent==total) {
         if (rx[0]!='P' || (used>1 && rx[1]!='X') || (used>2 && rx[2]!=1)) {
             discard(1); continue;
         }
@@ -130,7 +134,12 @@ void protocol_feed(const uint8_t *src,uint16_t n) {
 }
 void protocol_poll(void) {
     ota_poll(board_ms());
-    if (!usb_online()) { used=sent=total=0; return; }
+    if (!usb_online()) { used=sent=total=0; info_pending=false; return; }
+    if (info_pending) {
+        if (!ota_info_step(tx+8)) return;
+        info_pending=false;
+        reply(12);
+    }
     parse(board_ms()-last>=100);
     if (sent<total) sent+=usb_write(tx+sent,total-sent);
 }

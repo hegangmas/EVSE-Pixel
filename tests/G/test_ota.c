@@ -45,8 +45,8 @@ uint32_t ota_stage_crc(uint32_t size) {
     return ota_crc32(stage_mem, size);
 }
 
-uint32_t ota_app_crc(uint32_t size) {
-    return ota_crc32(stage_mem, size);
+const uint8_t *ota_app_ptr(void) {
+    return stage_mem;
 }
 
 bool ota_stage_vec_ok(uint32_t size) {
@@ -68,6 +68,18 @@ static void put_u32(uint8_t *p, uint32_t v) {
 }
 
 int main(void) {
+    uint8_t query[4], result[12];
+    put_u32(query, 1025);
+    assert(ota_info(query,4,result)==0);
+    assert(!ota_info_step(result));
+    put_u32(query, 257);
+    assert(ota_info(query,4,result)==0);
+    for (unsigned i=0; i<32; ++i) assert(!ota_info_step(result));
+    assert(ota_info_step(result));
+    put_u32(query, ota_crc32(stage_mem,257));
+    assert(!memcmp(result+8,query,4));
+    assert(ota_info(NULL,0,result)==0 && ota_info_step(result));
+    assert(!memcmp(result+8,"\0\0\0\0",4));
     uint8_t fake_img[3000];
     memset(fake_img, 0x5A, sizeof fake_img);
     put_u32(fake_img, 0x20018000u);      /* valid SP */

@@ -28,6 +28,8 @@ def check(root, tmp):
     release(tmp)
     original = {p: p.read_bytes() for p in tmp.iterdir() if p.suffix in (".json", ".bin")}
     boot = tmp / "bootloader.bin"
+    for path in (boot, tmp / "factory-matrix.bin"):
+        reject(validate, original[path], hashlib.sha256(original[path]).hexdigest(), legacy=True)
     bm = tmp / "bootloader.json"
     out = tmp / "invalid.bin"
     for name in names[1:]:

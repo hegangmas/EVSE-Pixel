@@ -49,11 +49,12 @@ def test_package_and_dfu_separation(tmp_path):
     with pytest.raises(ValueError):
         dfu.validate(app, hashlib.sha256(app).hexdigest())
 
-    # Reject bare legacy v0.3.0 app at factory entry; allow only with legacy=True
+    # Reject bare legacy v0.3.0 app at factory entry; requires an approved legacy digest
     legacy = make_app(size=1024, pc=0x08000249, with_tag=False)
     with pytest.raises(ValueError):
         dfu.validate(legacy, hashlib.sha256(legacy).hexdigest())
-    dfu.validate(legacy, hashlib.sha256(legacy).hexdigest(), legacy=True)
+    with pytest.raises(ValueError, match="approved"):
+        dfu.validate(legacy, hashlib.sha256(legacy).hexdigest(), legacy=True)
 
     # Reject bad app vector or non-OTA app in emit/package
     bad_app = tmp_path / "bad_app.bin"

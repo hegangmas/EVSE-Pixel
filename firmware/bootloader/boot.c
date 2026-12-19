@@ -3,6 +3,11 @@
 #include <stddef.h>
 #include "flash_layout.h"
 
+// The application writes only the 20-byte header. Each boot transition
+// occupies its own erased word in the same metadata page.
+enum { START_SLOT = 0, DONE_SLOT = 1 };
+_Static_assert(sizeof(OtaMeta) + 8 <= OTA_PAGE_SIZE, "metadata slots");
+
 #ifndef BOOT_MOCK_HW
 #include "fmc.h"
 
@@ -36,8 +41,11 @@ static bool boot_erase_page(uint32_t addr) { return fmc_erase_page(addr); }
 static bool boot_prog_bytes(uint32_t addr, const uint8_t *src, uint32_t len) {
     return fmc_program_bytes(addr, src, len);
 }
-static bool boot_set_flag(uint32_t flag) {
-    return fmc_program_word(OTA_META_BASE + (uint32_t)offsetof(OtaMeta, flags), flag);
+static uint32_t boot_slot(unsigned slot) {
+    return *(volatile const uint32_t *)(OTA_META_BASE + sizeof(OtaMeta) + slot * 4u);
+}
+static bool boot_write_slot(unsigned slot, uint32_t value) {
+    return fmc_program_word(OTA_META_BASE + sizeof(OtaMeta) + slot * 4u, value);
 }
 #else
 /* Host fault-injection hooks (provided by tests/G/test_boot.c). */
@@ -48,8 +56,15 @@ void boot_fmc_unlock(void);
 void boot_fmc_lock(void);
 bool boot_erase_page(uint32_t addr);
 bool boot_prog_bytes(uint32_t addr, const uint8_t *src, uint32_t len);
-bool boot_set_flag(uint32_t flag);
+uint32_t boot_slot(unsigned slot);
+bool boot_write_slot(unsigned slot, uint32_t value);
 #endif
+
+static bool boot_set_flag(uint32_t flag) {
+    unsigned slot = flag == OTA_FLAG_INSTALLING ? START_SLOT : DONE_SLOT;
+    return boot_slot(slot) == UINT32_MAX && boot_write_slot(slot, flag)
+        && boot_slot(slot) == flag;
+}
 
 static uint32_t read_u32_le(const uint8_t *p) {
     return (uint32_t)p[0]
@@ -63,7 +78,12 @@ static BootStatus install_pending_image(void) {
     if (meta->magic != OTA_META_MAGIC) return BOOT_APP_OK;
     if (meta->flags == OTA_FLAG_INSTALLED) return BOOT_APP_OK;
 
-    bool was_installing = (meta->flags == OTA_FLAG_INSTALLING);
+    uint32_t done = boot_slot(DONE_SLOT);
+    uint32_t start = boot_slot(START_SLOT);
+    if (done == OTA_FLAG_INSTALLED && start == OTA_FLAG_INSTALLING) return BOOT_APP_OK;
+    if (done != UINT32_MAX || (start != UINT32_MAX && start != OTA_FLAG_INSTALLING))
+        return BOOT_RECOVERY_TRAP;
+    bool was_installing = start == OTA_FLAG_INSTALLING || meta->flags == OTA_FLAG_INSTALLING;
     if (!was_installing && meta->flags != OTA_FLAG_PENDING) {
         return BOOT_RECOVERY_TRAP;
     }
@@ -90,7 +110,7 @@ static BootStatus install_pending_image(void) {
 
     boot_fmc_unlock();
     if (!was_installing) {
-        /* Persist INSTALLING (NOR 1->0) BEFORE erasing page 0 of App. */
+        /* Persist INSTALLING in an erased word BEFORE erasing page 0 of App. */
         if (!boot_set_flag(OTA_FLAG_INSTALLING)) {
             boot_fmc_lock();
             return BOOT_SAFE_OLD_APP;

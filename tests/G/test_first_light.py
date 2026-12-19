@@ -41,6 +41,7 @@ def test_dfu(tmp_path, monkeypatch, case):
     img = tmp_path/"bench.bin"
     data = struct.pack("<II", 0x20018000, 0x08000201)+bytes(700)
     img.write_bytes(data)
+    monkeypatch.setattr(dfu, "LEGACY_DIGESTS", {sha256(data).hexdigest()})
     lists, writes = [], []
 
     def mock(*args):
@@ -75,7 +76,7 @@ def test_dfu(tmp_path, monkeypatch, case):
     assert writes == ([data] if case in ("pass", "overwrite", "corrupt") else [])
 
 
-def test_image():
+def test_image(monkeypatch):
     for image in (bytes(256*1024+1), bytes(1024), bytes(8)):
         with pytest.raises(ValueError):
             dfu.validate(image, sha256(image).hexdigest())
@@ -89,6 +90,7 @@ def test_image():
     legacy_app = struct.pack("<II", 0x20018000, 0x08000201)+bytes(700)
     with pytest.raises(ValueError):
         dfu.validate(legacy_app, sha256(legacy_app).hexdigest())
+    monkeypatch.setattr(dfu,"LEGACY_DIGESTS",{sha256(legacy_app).hexdigest()})
     dfu.validate(legacy_app, sha256(legacy_app).hexdigest(), legacy=True)
     # Valid factory combined image passes default mode.
     boot = struct.pack("<II", 0x20018000, 0x08000165)+bytes(876)

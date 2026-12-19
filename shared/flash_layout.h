@@ -24,8 +24,8 @@
 
 #define OTA_META_MAGIC      0x4F544131u /* "OTA1" */
 #define OTA_FLAG_PENDING    0x50454E44u /* "PEND" */
-#define OTA_FLAG_INSTALLING 0x50454444u /* NOR 1->0 subset of PENDING */
-#define OTA_FLAG_INSTALLED  0x00000000u /* NOR 1->0 cleared state */
+#define OTA_FLAG_INSTALLING 0x50454444u /* separate erased word at Meta + 20 */
+#define OTA_FLAG_INSTALLED  0x00000000u /* fallback word at Meta + 24 */
 
 #define OTA_CAP_MAGIC       0x544F5850u /* "PXOT" */
 #define OTA_CAP_BOARD_REVA  0x41564552u /* "REVA" */
@@ -69,7 +69,7 @@ static inline bool ota_vector_valid(uint32_t sp, uint32_t reset_pc, uint32_t ima
 }
 
 static inline uint32_t ota_meta_header_crc(const OtaMeta *m) {
-    /* Exclude mutable flags word so NOR 1->0 PENDING->INSTALLING keeps CRC valid. */
+    /* Keep the original wire header CRC. Boot progress uses separate words. */
     uint32_t words[3] = { m->magic, m->image_size, m->image_crc32 };
     return ota_crc32((const uint8_t *)words, sizeof words);
 }

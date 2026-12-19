@@ -10,6 +10,7 @@
 static uint8_t app_mem[OTA_APP_SIZE];
 static uint8_t stage_mem[OTA_STAGE_SIZE];
 static OtaMeta meta_mem;
+static uint32_t slots[2];
 static int fail_erase_addr;
 static int fail_erase_count;
 static int fail_prog_after;
@@ -31,6 +32,7 @@ bool boot_erase_page(uint32_t addr) {
             --fail_erase_count;
             return false;
         }
+        memset(slots, 0xFF, sizeof slots);
         memset(&meta_mem, 0xFF, sizeof meta_mem);
         return true;
     }
@@ -60,11 +62,11 @@ bool boot_prog_bytes(uint32_t addr, const uint8_t *src, uint32_t len) {
     return true;
 }
 
-bool boot_set_flag(uint32_t flag) {
+uint32_t boot_slot(unsigned slot) { return slots[slot]; }
+bool boot_write_slot(unsigned slot, uint32_t flag) {
+    assert(slot < 2 && slots[slot] == UINT32_MAX);
     if (fail_flag_value == (int)flag) return false;
-    /* NOR 1->0 transition check */
-    assert((meta_mem.flags & flag) == flag);
-    meta_mem.flags = flag;
+    slots[slot] = flag;
     return true;
 }
 
@@ -84,6 +86,7 @@ static void setup_valid_pending(uint32_t size) {
     put_u32(stage_mem, 0x20018000u);
     put_u32(stage_mem + 4, 0x08004201u);
 
+    memset(slots, 0xFF, sizeof slots);
     meta_mem.magic = OTA_META_MAGIC;
     meta_mem.flags = OTA_FLAG_PENDING;
     meta_mem.image_size = size;
@@ -125,13 +128,13 @@ int main(void) {
     fail_erase_addr = (int)OTA_APP_BASE;
     fail_erase_count = 10;
     assert(install_pending_image() == BOOT_RECOVERY_TRAP);
-    assert(meta_mem.flags == OTA_FLAG_INSTALLING);
+    assert(meta_mem.flags == OTA_FLAG_PENDING && slots[START_SLOT] == OTA_FLAG_INSTALLING);
 
     /* 5. Interrupted write -> BOOT_RECOVERY_TRAP; next power-on retries and succeeds */
     setup_valid_pending(img_size);
     fail_prog_after = 1000;
     assert(install_pending_image() == BOOT_RECOVERY_TRAP);
-    assert(meta_mem.flags == OTA_FLAG_INSTALLING);
+    assert(meta_mem.flags == OTA_FLAG_PENDING && slots[START_SLOT] == OTA_FLAG_INSTALLING);
     fail_prog_after = -1;
     assert(install_pending_image() == BOOT_APP_OK);
     assert(memcmp(app_mem, stage_mem, img_size) == 0);
@@ -141,7 +144,7 @@ int main(void) {
     setup_valid_pending(img_size);
     fail_prog_after = 1024;
     assert(install_pending_image() == BOOT_RECOVERY_TRAP);
-    assert(meta_mem.flags == OTA_FLAG_INSTALLING);
+    assert(meta_mem.flags == OTA_FLAG_PENDING && slots[START_SLOT] == OTA_FLAG_INSTALLING);
     stage_mem[2500] ^= 1;
     assert(install_pending_image() == BOOT_RECOVERY_TRAP);
 
@@ -149,14 +152,14 @@ int main(void) {
     setup_valid_pending(img_size);
     corrupt_readback_once = 2;
     assert(install_pending_image() == BOOT_RECOVERY_TRAP);
-    assert(meta_mem.flags == OTA_FLAG_INSTALLING);
+    assert(meta_mem.flags == OTA_FLAG_PENDING && slots[START_SLOT] == OTA_FLAG_INSTALLING);
 
     /* 8. Meta erase failure -> fallback 1->0 clear prevents endless re-erase */
     setup_valid_pending(img_size);
     fail_erase_addr = (int)OTA_META_BASE;
     fail_erase_count = 1;
     assert(install_pending_image() == BOOT_APP_OK);
-    assert(meta_mem.flags == OTA_FLAG_INSTALLED);
+    assert(slots[DONE_SLOT] == OTA_FLAG_INSTALLED);
     unsigned erases_after_install = app_erase_calls;
     assert(install_pending_image() == BOOT_APP_OK);
     assert(app_erase_calls == erases_after_install);
@@ -168,6 +171,13 @@ int main(void) {
     fail_flag_value = (int)OTA_FLAG_INSTALLED;
     assert(install_pending_image() == BOOT_RECOVERY_TRAP);
 
-    printf("Bootloader fault-injection tests (9/9 scenarios) passed\n");
+    setup_valid_pending(img_size);
+    fail_flag_value = (int)OTA_FLAG_INSTALLING;
+    assert(install_pending_image() == BOOT_SAFE_OLD_APP && !app_erase_calls);
+    setup_valid_pending(img_size);
+    slots[START_SLOT] = 0xffff4444u;
+    assert(install_pending_image() == BOOT_RECOVERY_TRAP && !app_erase_calls);
+
+    printf("Bootloader fault-injection tests (11/11 scenarios) passed\n");
     return 0;
 }

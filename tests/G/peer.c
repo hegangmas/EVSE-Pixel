@@ -50,3 +50,5 @@ int main(void) {
         app_tick(++ms);
     }
 }
+
+bool ota_info_step(uint8_t out[12]) { (void)out; return true; }
