@@ -34,6 +34,9 @@ int main(void) {
         const AppPorts ports={service_usb,led_init,led_submit,led_poll,led_disable,effect_render};
         usb_init();
         if (!usb_ready()) { for (;;) __asm__ volatile("wfi"); }
+#ifdef PIXEL_MULTI_EFFECT
+        effect_select(board_boot_effect(effect_count()));
+#endif
         app_init(&ports,board_ms());
         for (;;) {
 #ifdef PIXEL_USB_BENCH

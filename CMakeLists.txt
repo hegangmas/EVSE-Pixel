@@ -60,7 +60,17 @@ if(CMAKE_CROSSCOMPILING)
 
   add_pixel_firmware(bench)
   add_pixel_firmware(matrix SOURCES firmware/effects/matrix.c DEFINES PIXEL_BOOT_MATRIX)
-  add_pixel_firmware(fireplace SOURCES firmware/effects/fireplace.c DEFINES PIXEL_BOOT_FIREPLACE)
+  add_pixel_firmware(fireplace SOURCES firmware/effects/fireplace.c firmware/effects/fx_util.c DEFINES PIXEL_BOOT_FIREPLACE)
+  add_pixel_firmware(effects
+    SOURCES
+      firmware/effects/fx_util.c
+      firmware/effects/matrix.c
+      firmware/effects/fireplace.c
+      firmware/effects/aurora.c
+      firmware/effects/plasma.c
+      firmware/effects/lava.c
+      firmware/effects/fireworks.c
+    DEFINES PIXEL_MULTI_EFFECT)
   add_executable(link_check.elf firmware/startup/reset.c firmware/application/main.c
     firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c tests/app_ota/link_only.c)
   target_compile_definitions(link_check.elf PRIVATE PIXEL_INTEGRATED)

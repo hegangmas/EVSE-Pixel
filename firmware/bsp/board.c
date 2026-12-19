@@ -14,6 +14,27 @@ void board_led_enable(bool enable) {
     else GPIO_BC(GPIOB) = 1;
 }
 
+uint8_t board_boot_effect(uint8_t count) {
+    if (count <= 1) return 0;
+    enum { EFFECT_BKP_MAGIC = 0x5Au };
+    uint32_t rst = RCU_RSTSCK;
+    RCU_RSTSCK |= RCU_RSTSCK_RSTFC;
+    bool ext_reset = (rst & RCU_RSTSCK_EPRSTF) &&
+                     !(rst & (RCU_RSTSCK_PORRSTF | RCU_RSTSCK_SWRSTF |
+                              RCU_RSTSCK_FWDGTRSTF | RCU_RSTSCK_WWDGTRSTF |
+                              RCU_RSTSCK_LPRSTF));
+    RCU_APB1EN |= RCU_APB1EN_PMUEN | RCU_APB1EN_BKPIEN;
+    PMU_CTL |= PMU_CTL_BKPWEN;
+    uint16_t raw = BKP_DATA0;
+    uint8_t id = 0;
+    if ((raw >> 8) == EFFECT_BKP_MAGIC && (raw & 0xFFu) < count) {
+        id = (uint8_t)(raw & 0xFFu);
+        if (ext_reset) id = (uint8_t)((id + 1u) % count);
+    }
+    BKP_DATA0 = (uint16_t)((EFFECT_BKP_MAGIC << 8) | id);
+    return id;
+}
+
 static bool wait_bits(volatile uint32_t *reg, uint32_t mask, uint32_t value) {
     for (unsigned i=0; i<1000000; ++i)
         if ((*reg & mask)==value) return true;

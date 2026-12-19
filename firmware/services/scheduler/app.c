@@ -1,14 +1,23 @@
 #include "ports.h"
-#ifdef PIXEL_BOOT_MATRIX
+#if defined(PIXEL_BOOT_MATRIX) || defined(PIXEL_MULTI_EFFECT)
 #include "rgb3.h"
 #endif
 #include <string.h>
 
 enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM };
 enum { GCC_LIMIT=0x20, TX_TIMEOUT=30 };
-static const uint8_t gamma_lut[21][256]={
+static const uint8_t gamma_lut[21][33]={
 #include "gamma.inc"
 };
+static uint8_t gamma_eval(const uint8_t lut[33], uint8_t x) {
+    if (x == 255u) return 255u;
+    unsigned idx = x >> 3;
+    unsigned frac = x & 7u;
+    int y0 = lut[idx];
+    int y1 = lut[idx + 1u];
+    if (idx == 31u) return (uint8_t)(y0 + ((y1 - y0) * (int)frac + 3) / 7);
+    return (uint8_t)(y0 + (((y1 - y0) * (int)frac + 4) >> 3));
+}
 static struct {
     Calibration cal;
     uint32_t failed_at;
@@ -29,7 +38,22 @@ static struct {
 void app_init(const AppPorts *ports, uint32_t now) {
     memset(&app,0,sizeof app);
     app.io=*ports;
-#ifdef PIXEL_BOOT_MATRIX
+#ifdef PIXEL_MULTI_EFFECT
+    static const Calibration fx_cal[] = {
+        {22,{100, 48, 12},1}, /* 0: Matrix (deep emerald, no cyan wash) */
+        {22,{100, 28, 10},1}, /* 1: Fireplace (warm crimson-amber, no green base) */
+        {22,{100, 38, 28},1}, /* 2: Aurora (rich green + true violet) */
+        {22,{100, 36, 26},1}, /* 3: Plasma (saturated indigo/cyan/magenta/gold) */
+        {22,{100, 30, 22},1}, /* 4: Lava Lamp (deep violet + coral-gold wax) */
+        {22,{100, 36, 26},1}, /* 5: Fireworks (vivid burst colors) */
+        {10,{100,100,100},1}, /* 6: Raw full white (uncalibrated 255,255,255) */
+    };
+    uint8_t fx = effect_selected();
+    app.cal = fx < (sizeof fx_cal / sizeof fx_cal[0]) ? fx_cal[fx] : fx_cal[0];
+    app.mode=PLUG;
+    app.brightness=fx == 6 ? 100 : 70;
+    app.start=now;
+#elif defined(PIXEL_BOOT_MATRIX)
     app.cal=(Calibration){22,{100,100,100},1};
     app.mode=PLUG;
     app.brightness=100;
@@ -180,7 +204,19 @@ static void schedule(uint32_t now) {
         else app.io.render(&f,app.mode,app.progress,now-app.start);
     }
     uint8_t *out=app.pwm[app.next];
-    unsigned desired=app.mode ? GCC_LIMIT*app.brightness : 0;
+    unsigned eff_bri = app.brightness;
+#ifdef PIXEL_MULTI_EFFECT
+    /* Smooth 320ms cubic ease-in after boot/RESET switch (skip for raw white). */
+    if (app.mode==PLUG && eff_bri && effect_selected()!=6) {
+        uint32_t age = now - app.start;
+        if (age < 320u) {
+            uint32_t u = (age * 256u) / 320u;
+            uint32_t ease = (u * u * (768u - 2u * u)) >> 16;
+            eff_bri = (eff_bri * ease) >> 8;
+        }
+    }
+#endif
+    unsigned desired=app.mode ? GCC_LIMIT*eff_bri : 0;
     uint8_t gcc=(desired+99)/100;
     if (gcc) {
         const uint8_t *curve=gamma_lut[app.cal.gamma10-10];
@@ -189,14 +225,28 @@ static void schedule(uint32_t now) {
             for (unsigned x=0;x<8;x++)
                 for (unsigned c=0;c<3;c++) {
                     uint8_t *v=&f.rgb[y][x][c];
-                    unsigned pwm=curve[*v];
-#ifdef PIXEL_BOOT_MATRIX
+                    unsigned pwm=gamma_eval(curve,*v);
+#ifdef PIXEL_MULTI_EFFECT
+                    // Raw full white: bypass gamma, gain, and rgb3 completely.
+                    if (app.mode==PLUG && effect_selected()==6) {
+                        *v=255u;
+                        continue;
+                    }
+                    // Preserve raw diagnostics and host-streamed frames.
+                    if (app.mode==PLUG && effect_selected()==0)
+                        pwm=rgb3_pwm(pwm,eff_bri,8*y+x,c);
+                    unsigned scaled=pwm*desired*app.cal.gain[c];
+                    *v=(uint8_t)((scaled+divisor/2u)/divisor);
+#elif defined(PIXEL_BOOT_MATRIX)
                     // Preserve raw diagnostics and host-streamed frames.
                     if (app.mode==PLUG)
                         pwm=rgb3_pwm(pwm,app.brightness,8*y+x,c);
-#endif
                     unsigned scaled=pwm*desired*app.cal.gain[c];
                     *v=(scaled+divisor/2)/divisor;
+#else
+                    unsigned scaled=pwm*desired*app.cal.gain[c];
+                    *v=(scaled+divisor/2)/divisor;
+#endif
                 }
     }
     frame_pack(&f,out);

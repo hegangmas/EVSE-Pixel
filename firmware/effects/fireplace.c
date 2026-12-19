@@ -1,46 +1,5 @@
 #include "fireplace.h"
-
-static uint32_t hash2i(int32_t ix, int32_t iy) {
-    uint32_t n = (uint32_t)ix * 374761393u + (uint32_t)iy * 668265263u;
-    n = (n ^ (n >> 13)) * 1274126177u;
-    n ^= n >> 16;
-    return n & 255u; /* 0..255 */
-}
-
-static uint32_t smooth_q8(uint32_t t) {
-    return (t * t * (768u - 2u * t)) >> 16;
-}
-
-/* 2D value noise taking Q8 coordinates, returning 0..255. */
-static uint32_t noise2d_q8(int32_t xq, int32_t yq) {
-    int32_t ix = xq >> 8;
-    int32_t iy = yq >> 8;
-    uint32_t fx = smooth_q8((uint32_t)(xq & 255));
-    uint32_t fy = smooth_q8((uint32_t)(yq & 255));
-
-    uint32_t a = hash2i(ix, iy);
-    uint32_t b = hash2i(ix + 1, iy);
-    uint32_t c = hash2i(ix, iy + 1);
-    uint32_t d = hash2i(ix + 1, iy + 1);
-
-    int32_t ab = (int32_t)a + ((((int32_t)b - (int32_t)a) * (int32_t)fx) >> 8);
-    int32_t cd = (int32_t)c + ((((int32_t)d - (int32_t)c) * (int32_t)fx) >> 8);
-    return (uint32_t)(ab + (((cd - ab) * (int32_t)fy) >> 8));
-}
-
-static uint32_t fbm_q8(int32_t xq, int32_t yq) {
-    uint32_t n0 = noise2d_q8(xq, yq);
-    uint32_t n1 = noise2d_q8(xq * 2 + 2892, yq * 2 + 1459);
-    return (n0 * 176u + n1 * 80u) >> 8;
-}
-
-/* Approximate sin wave using triangle-smoothstep, input phase 0..255, output -128..127. */
-static int32_t wave_i8(uint32_t ph) {
-    ph &= 255u;
-    uint32_t tri = ph < 128u ? ph * 2u : (255u - ph) * 2u; /* 0..255 */
-    int32_t s = (int32_t)smooth_q8(tri);                  /* 0..255 */
-    return s - 128;
-}
+#include "fx_util.h"
 
 static void heat_to_rgb(int32_t h, uint8_t rgb[3]) {
     if (h < 0) h = 0;
@@ -93,34 +52,44 @@ static const uint16_t row_base[8]   = {  46u,  76u, 112u, 148u, 186u, 220u, 248u
 
 void fireplace_render(Frame *dst, uint32_t elapsed_ms) {
     /* Gentle breathing hearth pulse: ~238..264 in Q8 */
-    int32_t pulse = 248 + (wave_i8(elapsed_ms / 12u) >> 4) + (wave_i8(elapsed_ms / 5u + 90u) >> 5);
-    int32_t scroll_y = (int32_t)(((uint64_t)elapsed_ms * 1180u) / 1000u);
+    int32_t pulse = 248 + (fx_wave_i8(elapsed_ms / 12u) >> 4) + (fx_wave_i8(elapsed_ms / 5u + 90u) >> 5);
+    int32_t scroll_y = (int32_t)((elapsed_ms * 151u) >> 7); /* ~1.18 Q8 px/ms, pure 32-bit */
 
     for (unsigned y = 0; y < 8u; ++y) {
-        int32_t sway = (wave_i8(elapsed_ms / 13u + (7u - y) * 18u) * 84) >> 7;
+        int32_t sway = (fx_wave_i8(elapsed_ms / 13u + (7u - y) * 18u) * 84) >> 7;
         for (unsigned x = 0; x < 8u; ++x) {
             int32_t base = ((int32_t)row_base[y] * (int32_t)col_weight[x]) >> 8;
             base = (base * pulse) >> 8;
 
-            int32_t n = (int32_t)fbm_q8((int32_t)x * 160 + sway, (int32_t)y * 160 + scroll_y);
+            int32_t n = (int32_t)fx_fbm_q8((int32_t)x * 160 + sway, (int32_t)y * 160 + scroll_y);
             int32_t turb_scale = 140 + (int32_t)(7u - y) * 24;
             int32_t heat = base + (((n - 110) * turb_scale) >> 8);
 
-            /* Glowing ember bed anchored along bottom row */
+            /* Glowing breathing ember bed anchored along bottom row */
             if (y == 7u) {
-                int32_t ember = 166 + (int32_t)((noise2d_q8((int32_t)x * 230 + (int32_t)(elapsed_ms / 3u), 790 + (int32_t)(elapsed_ms / 5u)) * 72u) >> 8);
+                int32_t coal = 178 + (fx_wave_i8(elapsed_ms / 19u + x * 47u) >> 2);
+                int32_t ember = coal + (int32_t)((fx_noise2d_q8((int32_t)x * 230 + (int32_t)(elapsed_ms / 3u), 790 + (int32_t)(elapsed_ms / 5u)) * 64u) >> 8);
                 if (heat < ember) heat = ember;
             }
 
-            /* Floating ember sparks */
+            /* Floating ember sparks with subtle fading tail and occasional gold pop */
             for (unsigned s = 0; s < 5u; ++s) {
-                int32_t sy = 1920 - (int32_t)((((uint64_t)elapsed_ms * sparks[s].speed_q8) / 1000u + sparks[s].phase_q8) % 2432u);
-                int32_t sx = sparks[s].x_q8 + ((wave_i8(elapsed_ms / 9u + s * 61u) * 110) >> 7);
+                uint32_t sp_pos = ((elapsed_ms * (sparks[s].speed_q8 >> 3)) >> 7) + sparks[s].phase_q8;
+                int32_t sy = 1920 - (int32_t)(sp_pos % 2432u);
+                int32_t sx = sparks[s].x_q8 + ((fx_wave_i8(elapsed_ms / 9u + s * 61u) * 110) >> 7);
                 int32_t dx = (int32_t)x * 256 - sx;
                 int32_t dy = (int32_t)y * 256 - sy;
-                int32_t d2 = (dx * dx + dy * dy) >> 8; /* Q8 distance^2 */
+                int32_t d2 = (dx * dx + dy * dy) >> 8;
                 if (d2 < 192) {
-                    heat += ((192 - d2) * 96) / 192;
+                    int32_t boost = ((192 - d2) * 108) / 192;
+                    if (s == 1u && ((elapsed_ms / 180u) & 3u) == 0u) boost += 34; /* occasional bright pop */
+                    heat += boost;
+                }
+                /* Subtle trailing spark below the head */
+                int32_t tdy = (int32_t)y * 256 - (sy + 180);
+                int32_t td2 = (dx * dx + tdy * tdy) >> 8;
+                if (td2 < 140) {
+                    heat += ((140 - td2) * 44) / 140;
                 }
             }
 
