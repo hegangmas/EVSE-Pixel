@@ -1,6 +1,6 @@
 # EVSE Pixel · 家充 8×8 RGB 验证板
 
-**RevA / v0.2.0 / 首板已点亮**　GD32F305RCT6 + IS31FL3733，USB-C 供电，目标 60 FPS。已在 58a4101 实测 DFU、CDC、RGB 和白平衡。v0.2.0 修改自检后仅完成离线验证。默认 pixel.bin 完成板级初始化后休眠。USB、调光和检测使用独立的 [bench.bin 与电脑调试工具](docs/bench.md)。
+**RevA / v0.2.0 / 首板已点亮**　GD32F305RCT6 + IS31FL3733，USB-C 供电，目标 60 FPS。已在 58a4101 实测 DFU、CDC、RGB 和白平衡。v0.2.0 已在同一块板上完成烧录回读与 CDC 复测，四次自检均无开短路告警。默认 pixel.bin 完成板级初始化后休眠。USB、调光和检测使用独立的 [bench.bin 与电脑调试工具](docs/bench.md)。
 
 |我要做什么|入口|
 |---|---|
@@ -13,7 +13,7 @@
 
 - [实测结果及固件摘要](docs/first-light.md) · [已知问题](docs/known-issues.md) · [研发复盘](docs/engineering-retrospective.md)
 - [烧录、复测与 AI 调试指南](docs/AI_DEBUG_GUIDE.md) · [机器可读状态](docs/bench-status.json) · [白平衡预设](host/bench/white-balance.json)
-- [下载两个版本和校验文件](https://github.com/hegangmas/EVSE-Pixel/releases/tag/v0.2.0)。复现实测选 board-verified，复测消影修正选 v0.2.0-bench。默认不开灯，不自动烧录。
+- [下载两个版本和校验文件](https://github.com/hegangmas/EVSE-Pixel/releases/tag/v0.2.0)。继续联调选 v0.2.0-bench，旧版对照选 board-verified。默认不开灯，不自动烧录。
 
 ## 本机启动
 

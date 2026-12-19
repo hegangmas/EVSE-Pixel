@@ -9,12 +9,62 @@
     "readback_equal": true,
     "dfu": "28e9:0189",
     "cdc": "1209:0001",
-    "red_short_counts": [64,0,0,64],
-    "deghost": [true,false,false,true]
+    "red_short_counts": [
+      64,
+      0,
+      0,
+      64
+    ],
+    "deghost": [
+      true,
+      false,
+      false,
+      true
+    ]
   },
-  "release": {"tag":"v0.2.0","board_tested":false,"file":"RevA-v0.2.0-bench.bin"},
+  "release": {
+    "tag": "v0.2.0",
+    "board_tested": true,
+    "file": "RevA-v0.2.0-bench.bin",
+    "readback_equal": true,
+    "bytes": 14616,
+    "sha256": "3a87082701ad30ca7e1ee5dad204bc546a3f5d6f594b0ce66fa5d45e3e551064",
+    "deghost": [
+      true,
+      false,
+      false,
+      true
+    ],
+    "red_short_counts": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "scan_log": "docs/measurements/v020-scan.jsonl",
+    "scan_delta": {
+      "ms": 2661,
+      "submitted": 153,
+      "dropped": 7,
+      "errors": 0
+    },
+    "scope": [
+      "dfu",
+      "cdc",
+      "osd"
+    ]
+  },
   "preferred_white": "warm-white-v1",
   "default_profile": "raw",
-  "pending": ["osd_retest","flash_density","swd","power","thermal","optical_fps","diffuser","second_board"],
+  "pending": [
+    "post_scan_visual_check",
+    "flash_density",
+    "swd",
+    "power",
+    "thermal",
+    "optical_fps",
+    "diffuser",
+    "second_board"
+  ],
   "automatic_flash": false
 }

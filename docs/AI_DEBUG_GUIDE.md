@@ -2,6 +2,19 @@
 
 先读[状态快照](bench-status.json)、[已测记录](first-light.md)和[未决问题](known-issues.md)。先确认板号、操作者、供电和目标版本。协议没有版本或唯一身份查询，info 仅验证协议与状态。不能从串口名推断固件。默认只离线运行 make check。未经授权不要烧写、升级亮度或扫描。
 
+## 本机工具与当前进度
+
+最近一次实板运行 v0.2.0，四次自检均无告警，已关灯并请求恢复消影。继续调灯只用串口，无需重刷。下一步建议经授权以 5% 亮度确认扫描后的红色和白点。
+
+本机 Homebrew 已安装 dfu-util 0.11。GUI 启动的终端可能缺少 Homebrew 路径。下面只影响当前会话，项目脚本通过 PATH 调用 dfu-util，须在同一会话运行。
+
+~~~sh
+export PATH="/opt/homebrew/bin:$PATH"
+command -v dfu-util
+/opt/homebrew/bin/dfu-util --version
+python3 tools/flash/dfu.py --help
+~~~
+
 ## 在仓库根目录运行
 
 关闭其他串口工具和 SWD。用插拔前后设备列表确认目标，手工替换端口。以下是独立命令示例，按需求单条执行。测试输出逐行 JSON。
@@ -40,4 +53,4 @@ pixel_bench profile --profile warm-white-v1 --brightness 50
 python3 tools/flash/dfu.py "$BIN" --path "$USB_PATH" --serial "$SERIAL" --sha256 "$SHA256" --archive "$BACKUP" --write
 ~~~
 
-默认拒绝覆盖非空页。确需替换且已备份现有程序后，另选新目录并显式追加 --overwrite。before.bin 仅包含受影响的整页，末页尾部也可能被擦除。脚本仅适配本次 ROM 描述，不访问选项字节。校验失败停在 DFU，保留日志。看到 Verified 后松开 BOOT、短按 RESET，重新枚举 CDC。首烧时自动 leave 曾挂起，改用手动复位。回退选择 board-verified 文件并同样校验。脚本仅离线模拟过，首次实际使用需现场监督。
+默认拒绝覆盖非空页。确需替换且已备份现有程序后，另选新目录并显式追加 --overwrite。before.bin 仅包含受影响的整页，末页尾部也可能被擦除。脚本仅适配本次 ROM 描述，不访问选项字节。校验失败停在 DFU，保留日志。看到 Verified 后松开 BOOT、短按 RESET，重新枚举 CDC。首烧时自动 leave 曾挂起，改用手动复位。回退选择 board-verified 文件并同样校验。该脚本已在本机完成一次从旧版到 v0.2.0 的写入和回读。每次仍须核对目标、授权和摘要。
