@@ -8,10 +8,14 @@ void trap(void) {
     __asm__ volatile("dsb");
     for (;;) {}
 }
+extern const uintptr_t vectors[128];
 void Reset_Handler(void) {
+    *(volatile uint32_t *)0xE000ED08u = (uint32_t)vectors;
+    __asm__ volatile("dsb\nisb");
     uint32_t *src = &_load;
     for (uint32_t *p = &_data; p < &_edata;) *p++ = *src++;
     for (uint32_t *p = &_bss; p < &_ebss;) *p++ = 0;
+    __asm__ volatile("cpsie i");
     main();
     trap();
 }
