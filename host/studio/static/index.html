@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EVSE-Pixel Studio</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>EVSE-Pixel Studio</h1>
+          <p class="subtitle">8×8 LED 控制台 · 本机安全通道</p>
+        </div>
+      </div>
+
+      <div class="conn-bar">
+        <select id="port-select" aria-label="串口设备"></select>
+        <button id="btn-refresh" class="btn btn-ghost" title="刷新设备列表">刷新</button>
+        <button id="btn-connect" class="btn btn-primary">连接</button>
+        <label class="checkbox-label" title="断线后每秒自动尝试重连">
+          <input type="checkbox" id="chk-reconnect" />
+          <span>自动重连</span>
+        </label>
+        <span id="conn-badge" class="badge badge-offline">未连接</span>
+        <button id="btn-off" class="btn btn-danger-soft" title="立即熄灯 (STATE 0)">熄灯</button>
+      </div>
+    </header>
+
+    <section class="telemetry-strip" aria-label="设备实时遥测">
+      <div class="metric">
+        <span class="metric-label">连接模式</span>
+        <strong id="m-source">未连接</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">板端实测帧率</span>
+        <strong><span id="m-fps">—</span> <small>FPS</small></strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">已提交帧</span>
+        <strong id="m-submitted">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">丢帧</span>
+        <strong id="m-dropped">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">I²C 错误</span>
+        <strong id="m-errors">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">运行时长</span>
+        <strong id="m-uptime">—</strong>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <section class="card matrix-card">
+        <div class="card-head">
+          <h2>8×8 交互点阵</h2>
+          <div class="head-actions">
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-diffuser" checked />
+              <span>柔光面罩</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-sync" checked />
+              <span>实时推流</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="matrix-stage">
+          <div id="led-grid" class="led-grid diffuser" role="grid" aria-label="8×8 LED 矩阵"></div>
+        </div>
+
+        <div id="diag-legend" class="diag-legend hidden">
+          <span><i class="dot dot-open"></i> 开路</span>
+          <span><i class="dot dot-short"></i> 短路</span>
+          <button id="btn-clear-diag" class="btn btn-sm btn-ghost">清除标记</button>
+        </div>
+
+        <div class="paint-toolbar">
+          <div class="tool-group">
+            <label class="color-picker-wrap" title="当前画笔颜色">
+              <input type="color" id="color-picker" value="#e08a3c" />
+              <span id="color-hex">#E08A3C</span>
+            </label>
+            <div class="swatches" id="swatches">
+              <button class="swatch" data-color="#ff4d3d" style="background:#ff4d3d" title="暖红"></button>
+              <button class="swatch" data-color="#ff9b3d" style="background:#ff9b3d" title="琥珀"></button>
+              <button class="swatch" data-color="#ffe066" style="background:#ffe066" title="暖黄"></button>
+              <button class="swatch" data-color="#52d681" style="background:#52d681" title="翠绿"></button>
+              <button class="swatch" data-color="#4cc9f0" style="background:#4cc9f0" title="天青"></button>
+              <button class="swatch" data-color="#fff4e0" style="background:#fff4e0" title="暖白"></button>
+            </div>
+          </div>
+
+          <div class="tool-group">
+            <button id="tool-brush" class="btn btn-sm active">画笔</button>
+            <button id="tool-erase" class="btn btn-sm">橡皮</button>
+            <button id="btn-fill" class="btn btn-sm">填充</button>
+            <button id="btn-clear" class="btn btn-sm">清空</button>
+          </div>
+        </div>
+        <p class="hint">左键点击或拖动绘制，右键快速擦除；开启「实时推流」时通过 0x10 FRAME 同步到实板并自动保活。</p>
+      </section>
+
+      <aside class="controls-col">
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="control" role="tab">控制</button>
+          <button class="tab-btn" data-tab="calibrate" role="tab">调色</button>
+          <button class="tab-btn" data-tab="diagnose" role="tab">诊断</button>
+          <button class="tab-btn" data-tab="ota" role="tab">固件 OTA</button>
+        </div>
+
+        <!-- Tab 1: 控制 -->
+        <div class="tab-panel active" id="panel-control">
+          <section class="card">
+            <div class="card-head">
+              <h2>内置模式与亮度</h2>
+              <span id="mode-pill" class="pill">空闲</span>
+            </div>
+
+            <div class="control-block">
+              <span class="field-label">工作状态（0x12 STATE）</span>
+              <div class="mode-grid" id="mode-grid">
+                <button class="mode-btn" data-mode="0">0 · 关闭</button>
+                <button class="mode-btn" data-mode="1">1 · 插枪 / 默认</button>
+                <button class="mode-btn" data-mode="2">2 · 等待</button>
+                <button class="mode-btn" data-mode="3">3 · 充电</button>
+                <button class="mode-btn" data-mode="4">4 · 结束</button>
+              </div>
+            </div>
+
+            <div class="control-block">
+              <div class="slider-head">
+                <label for="slider-brightness" class="field-label">全局亮度（0x11）</label>
+                <strong id="val-brightness">50%</strong>
+              </div>
+              <input type="range" id="slider-brightness" min="0" max="100" value="50" />
+            </div>
+
+            <div class="control-block">
+              <div class="slider-head">
+                <label for="slider-progress" class="field-label">充电进度（State 进度参数）</label>
+                <strong id="val-progress">50%</strong>
+              </div>
+              <input type="range" id="slider-progress" min="0" max="100" value="50" />
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>快捷测试图案</h2>
+              <span class="pill">帧推流</span>
+            </div>
+            <div class="pattern-grid" id="pattern-grid">
+              <button class="btn btn-sm" data-pattern="red">全红</button>
+              <button class="btn btn-sm" data-pattern="green">全绿</button>
+              <button class="btn btn-sm" data-pattern="blue">全蓝</button>
+              <button class="btn btn-sm" data-pattern="warmwhite">暖白</button>
+              <button class="btn btn-sm" data-pattern="checker">棋盘</button>
+              <button class="btn btn-sm" data-pattern="gradient">暖色渐变</button>
+              <button class="btn btn-sm" data-pattern="border">外框</button>
+              <button class="btn btn-sm" data-pattern="heart">像素心</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Tab 2: 调色 -->
+        <div class="tab-panel" id="panel-calibrate">
+          <section class="card">
+            <div class="card-head">
+              <h2>在线调色台（0x13）</h2>
+              <label class="toggle-chip">
+                <input type="checkbox" id="chk-deghost" checked />
+                <span>消影</span>
+              </label>
+            </div>
+
+            <div class="control-block">
+              <div class="slider-head">
+                <label for="slider-gamma" class="field-label">Gamma 曲线</label>
+                <strong id="val-gamma">2.2</strong>
+              </div>
+              <input type="range" id="slider-gamma" min="10" max="30" value="22" />
+            </div>
+
+            <div class="control-block">
+              <div class="slider-head">
+                <label for="slider-gain-r" class="field-label">红色增益 (R)</label>
+                <strong id="val-gain-r">100%</strong>
+              </div>
+              <input type="range" id="slider-gain-r" min="0" max="100" value="100" />
+            </div>
+
+            <div class="control-block">
+              <div class="slider-head">
+                <label for="slider-gain-g" class="field-label">绿色增益 (G)</label>
+                <strong id="val-gain-g">100%</strong>
+              </div>
+              <input type="range" id="slider-gain-g" min="0" max="100" value="100" />
+            </div>
+
+            <div class="control-block">
+              <div class="slider-head">
+                <label for="slider-gain-b" class="field-label">蓝色增益 (B)</label>
+                <strong id="val-gain-b">100%</strong>
+              </div>
+              <input type="range" id="slider-gain-b" min="0" max="100" value="100" />
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>白平衡预设</h2>
+              <span class="pill">white-balance.json</span>
+            </div>
+            <div id="preset-list" class="preset-grid"></div>
+            <div class="save-preset-row">
+              <input type="text" id="input-preset-name" placeholder="输入新预设名称..." maxlength="32" />
+              <button id="btn-save-preset" class="btn btn-sm btn-primary">保存当前</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Tab 3: 诊断 -->
+        <div class="tab-panel" id="panel-diagnose">
+          <section class="card">
+            <div class="card-head">
+              <h2>IS31 开短路自检（0x03 / 0x04）</h2>
+              <button id="btn-scan" class="btn btn-sm btn-primary">一键扫描</button>
+            </div>
+            <p class="hint" style="margin-top:0;margin-bottom:12px;">
+              扫描会自动暂时熄灯，检测全部 64 颗 RGB 灯珠（192 路）并在左侧点阵高亮异常位置。
+            </p>
+            <div class="diag-summary">
+              <div class="diag-box">
+                <span class="metric-label">扫描状态</span>
+                <strong id="diag-state">未扫描</strong>
+              </div>
+              <div class="diag-box">
+                <span class="metric-label">开路通道</span>
+                <strong id="diag-open-cnt">—</strong>
+              </div>
+              <div class="diag-box">
+                <span class="metric-label">短路通道</span>
+                <strong id="diag-short-cnt">—</strong>
+              </div>
+            </div>
+            <div id="diag-details" class="diag-details">尚无扫描记录。</div>
+          </section>
+        </div>
+
+        <!-- Tab 4: 固件 OTA -->
+        <div class="tab-panel" id="panel-ota">
+          <section class="card">
+            <div class="card-head">
+              <h2>本地已编译固件（build/arm）</h2>
+              <button id="btn-refresh-fw" class="btn btn-sm btn-ghost">刷新</button>
+            </div>
+            <div id="fw-list" class="fw-list"></div>
+
+            <div class="upload-box">
+              <span class="field-label">或上传自定义 .bin 固件（需含 RevA OTA 标签）</span>
+              <div class="upload-row">
+                <input type="file" id="input-fw-file" accept=".bin" />
+                <button id="btn-upload-ota" class="btn btn-sm btn-primary">刷写文件</button>
+              </div>
+            </div>
+
+            <div id="ota-progress-wrap" class="ota-progress-wrap hidden">
+              <div class="slider-head">
+                <span id="ota-progress-text" class="field-label">准备中...</span>
+                <strong id="ota-progress-pct">0%</strong>
+              </div>
+              <div class="progress-track">
+                <div id="ota-progress-bar" class="progress-bar" style="width:0%"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="card log-card">
+          <div class="card-head">
+            <h2>状态提示</h2>
+          </div>
+          <div id="status-message" class="status-message">准备就绪。请选择串口设备或「离线模拟器」后点击连接。</div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
