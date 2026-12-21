@@ -2,103 +2,146 @@
 #include "fx_util.h"
 
 /*
- * Organic, living Tesla-style charging light bar (refined & restrained).
+ * Charging-session simulation effect (7th built-in effect, case 6).
  *
- * Combines 5 subtle layers of vitality without feeling busy:
- * 1. Nonlinear breathing velocity: gathers gently at top, glides swiftly
- *    through the middle, and settles softly at bottom.
- * 2. Slightly coprime dual-wave periods so overlapping crests drift naturally
- *    instead of ticking like a rigid metronome.
- * 3. Elastic liquid width: shoulders (x=2,5) swell subtly as a wave crest
- *    passes, then relax back into a sleek narrow tube.
- * 4. Delicate color-temperature shift: soft mint-aqua crest fading into deep
- *    emerald-teal tail.
- * 5. Very gentle low-frequency noise (+-10%) + ~3.8s breathing center floor.
+ * Matches the tuned Studio replay semantics ("typical-night") plus a 10 s
+ * steady warm-white hold before looping back to the beginning:
+ *   0..2 s   plugged   : amber breathing at 32% SOC
+ *   2..41 s  charging  : green upward flow, rated speed (2.4 s period), 32->80% SOC
+ *   41..57 s trickle   : power tapers 98%->22%, wave slows smoothly (integrated
+ *                        phase, never reverses), slight warm tint, 80->90% SOC
+ *   57..60 s complete  : 3 s full-column warm-white surge celebration
+ *   60..70 s complete  : steady warm white capped at 36% brightness (90% SOC),
+ *                        held for 10 s, then loops cleanly from t=0
  *
- * Strictly zero-teleport: each wave travels from -2.5 rows (y=0 == 0%) to
- * +12.0 rows (y=7 == 0%).
+ * Pure integer fixed-point math (no float/libm, stateless in elapsed_ms).
  */
 
-static int32_t wave_energy(int32_t y_q8, int32_t head_q8) {
-    int32_t behind = head_q8 - y_q8;
-    const int32_t lead_q8 = 640;   /* 2.5 rows gentle bloom-in front */
-    const int32_t tail_q8 = 1280;  /* 5.0 rows silky fading tail */
+static const uint32_t T_PLUG_END_MS     = 2000u;
+static const uint32_t T_FLAT_END_MS     = 41000u;
+static const uint32_t T_TRICKLE_END_MS  = 57000u;
+static const uint32_t T_CELEB_END_MS    = 60000u;
+static const uint32_t T_LOOP_MS         = 70000u;
 
-    if (behind >= 0 && behind < tail_q8) {
-        int32_t t = 256 - (behind * 256) / tail_q8;
-        int32_t t2 = (t * t) >> 8;
-        return (t2 * (t + 256)) >> 9; /* 0..255 smooth cubic-quad decay */
-    }
-    if (behind < 0 && -behind < lead_q8) {
-        uint32_t u = (uint32_t)(((lead_q8 + behind) * 255) / lead_q8);
-        return (int32_t)fx_smooth_q8(u);
-    }
-    return 0;
+static const uint32_t RATED_PERIOD_MS   = 2400u;
+static const uint32_t POWER_FULL_Q8     = 251u; /* 0.98 * 256 */
+static const uint32_t POWER_MIN_Q8      = 56u;  /* 0.22 * 256 */
+static const uint32_t WARM_WHITE_CAP_Q8 = 92u;  /* 0.36 * 256 */
+
+/* Column geometry: x=2..5 main body, x=1/6 shoulders at ~0.35 gain. */
+static const uint8_t COL_GAIN[8] = { 0u, 90u, 255u, 255u, 255u, 255u, 90u, 0u };
+
+static uint32_t mix_u8(uint32_t a, uint32_t b, uint32_t frac_q8) {
+    return (a * (256u - frac_q8) + b * frac_q8) >> 8;
 }
 
-/* Nonlinear eased head position across invisible-to-invisible span (-2.5..+12.0). */
-static int32_t eased_head(uint32_t elapsed_ms, uint32_t period_ms, uint32_t phase_ms) {
-    const int32_t start_q8 = -640;
-    const int32_t span_q8 = 3712;
-
-    uint32_t p = (elapsed_ms + phase_ms) % period_ms;
-    uint32_t u_lin = (p * 255u) / period_ms;     /* 0..255 */
-    uint32_t u_s = fx_smooth_q8(u_lin);          /* slow ends, brisk middle */
-    uint32_t u = (u_lin * 2u + u_s * 3u) / 5u;   /* 40% linear + 60% eased */
-    return start_q8 + (int32_t)((u * (uint32_t)span_q8) / 255u);
+static uint32_t breath_q8(uint32_t t_ms, uint32_t period_ms, uint32_t lo_q8, uint32_t hi_q8) {
+    uint32_t ph = ((t_ms % period_ms) * 256u) / period_ms;
+    uint32_t w = (uint32_t)(fx_wave_i8(ph) + 128); /* 0..255 */
+    return lo_q8 + ((hi_q8 - lo_q8) * w) / 255u;
 }
 
 void flow_render(Frame *dst, uint32_t elapsed_ms) {
-    /* Locked equal periods with exact 180-deg offset: steady, reassuring rhythm. */
-    const uint32_t period_ms = 2400u;
-    int32_t head1_q8 = eased_head(elapsed_ms, period_ms, 0u);
-    int32_t head2_q8 = eased_head(elapsed_ms, period_ms, period_ms / 2u);
+    uint32_t t = elapsed_ms % T_LOOP_MS;
 
-    /* Slow human-pace breathing floor (~3.8s cycle). */
-    int32_t breath = 24 + (fx_wave_i8(elapsed_ms / 15u) >> 3); /* ~8..40 */
-    int32_t nt = (int32_t)(elapsed_ms / 28u);
+    enum { ST_PLUGGED, ST_CHARGING, ST_TRICKLE, ST_CELEBRATE, ST_STEADY } state;
+    uint32_t soc_q8;       /* 0..25600 (100% = 25600) */
+    uint32_t flow_ph = 0u; /* 0..255 wave phase (analytical integral of power) */
 
-    for (int y = 0; y < 8; ++y) {
-        int32_t y_q8 = y * 256;
-        int32_t e1 = wave_energy(y_q8, head1_q8);
-        int32_t e2 = wave_energy(y_q8, head2_q8);
-        int32_t e = e1 + e2 - ((e1 * e2) / 255); /* C1 screen blend */
+    if (t < T_PLUG_END_MS) {
+        state = ST_PLUGGED;
+        soc_q8 = 32u * 256u;
+    } else if (t < T_FLAT_END_MS) {
+        uint32_t dt = t - T_PLUG_END_MS;
+        uint32_t span = T_FLAT_END_MS - T_PLUG_END_MS;
+        state = ST_CHARGING;
+        soc_q8 = (32u * 256u) + (dt * (48u * 256u)) / span;
+        flow_ph = (dt * POWER_FULL_Q8) / RATED_PERIOD_MS;
+    } else if (t < T_TRICKLE_END_MS) {
+        uint32_t flat_span = T_FLAT_END_MS - T_PLUG_END_MS;
+        uint32_t flat_end_ph = (flat_span * POWER_FULL_Q8) / RATED_PERIOD_MS;
+        uint32_t dt = t - T_FLAT_END_MS;
+        uint32_t span = T_TRICKLE_END_MS - T_FLAT_END_MS;
+        uint32_t u_q10 = (dt * 1024u) / span; /* 0..1024 */
+        /* Exact integral of linear power taper p0 -> p1 over [0, dt]. */
+        uint32_t avg_p_q8 = POWER_FULL_Q8 - (((POWER_FULL_Q8 - POWER_MIN_Q8) * u_q10) >> 11);
+        state = ST_TRICKLE;
+        soc_q8 = (80u * 256u) + (((dt * (10u * 256u)) / span) * avg_p_q8) / 154u;
+        if (soc_q8 > 90u * 256u) soc_q8 = 90u * 256u;
+        flow_ph = flat_end_ph + (dt * avg_p_q8) / RATED_PERIOD_MS;
+    } else if (t < T_CELEB_END_MS) {
+        state = ST_CELEBRATE;
+        soc_q8 = 90u * 256u;
+    } else {
+        state = ST_STEADY;
+        soc_q8 = 90u * 256u;
+    }
 
-        /* Subtle +-6% brightness shimmer (never disturbs wave spacing). */
-        int32_t n = (int32_t)fx_noise2d_q8(y * 120, nt) - 128; /* -128..127 */
-        int32_t mod = 256 + (n * 15) / 128; /* ~+-6% */
-        int32_t e_mod = (e * mod) >> 8;
-        if (e_mod > 255) e_mod = 255;
+    uint32_t fill_rows_q8 = (soc_q8 * 8u) / 100u; /* 0..2048 (8 rows) */
+    uint32_t celeb_age_ms = (state == ST_CELEBRATE) ? (t - T_TRICKLE_END_MS) : 0u;
 
-        int32_t row_e = breath + ((e_mod * (255 - breath)) >> 8);
+    for (int row_from_bottom = 0; row_from_bottom < 8; ++row_from_bottom) {
+        int32_t cov_q8 = (int32_t)fill_rows_q8 - row_from_bottom * 256;
+        if (state == ST_CELEBRATE) cov_q8 = 256;
+        if (cov_q8 <= 0) {
+            int y = 7 - row_from_bottom;
+            for (int x = 0; x < 8; ++x) {
+                dst->rgb[y][x][0] = 0u;
+                dst->rgb[y][x][1] = 0u;
+                dst->rgb[y][x][2] = 0u;
+            }
+            continue;
+        }
+        if (cov_q8 > 256) cov_q8 = 256;
 
-        /* Elastic liquid width: shoulders swell smoothly as the crest passes. */
-        int32_t shoulder = 68 + ((e_mod * 68) >> 8); /* 68..136 (26%..53%) */
-        int32_t col_g[8] = { 0, 0, shoulder, 256, 256, shoulder, 0, 0 };
+        uint32_t r = 0u, g = 0u, b = 0u;
+        uint32_t level_q8 = 0u;
 
-        /* Delicate color-temperature lift right on the crest (mint-aqua whisper). */
-        int32_t crest = e_mod > 140 ? ((e_mod - 140) * 255) / 115 : 0;
-        crest = (crest * crest) >> 8; /* smooth curve, only near the peak */
+        if (state == ST_PLUGGED) {
+            r = 255u; g = 158u; b = 64u;
+            level_q8 = ((uint32_t)cov_q8 * breath_q8(t, 3000u, 31u, 108u)) >> 8;
+        } else if (state == ST_CHARGING || state == ST_TRICKLE) {
+            uint32_t ph = ((uint32_t)(row_from_bottom * 32) - flow_ph) & 255u;
+            /* wave in 0.72..1.00 -> 184..256 */
+            uint32_t wave_q8 = 184u + (((uint32_t)(fx_wave_i8(ph) + 128) * 72u) / 255u);
+            uint32_t crest_q8 = 0u;
+            if (wave_q8 > 220u) {
+                crest_q8 = ((wave_q8 - 220u) * 256u) / 36u;
+                if (crest_q8 > 256u) crest_q8 = 256u;
+            }
+            r = mix_u8(26u, 150u, crest_q8);
+            g = mix_u8(205u, 255u, crest_q8);
+            b = mix_u8(88u, 196u, crest_q8);
+            if (state == ST_TRICKLE) {
+                r = mix_u8(r, 240u, 64u); /* 25% warm tint */
+                g = mix_u8(g, 170u, 64u);
+                b = mix_u8(b, 60u, 64u);
+            }
+            level_q8 = ((uint32_t)cov_q8 * wave_q8) >> 8;
+        } else if (state == ST_CELEBRATE) {
+            uint32_t surge_ph = ((uint32_t)(row_from_bottom * 32) - ((celeb_age_ms * 256u) / 900u)) & 255u;
+            /* surge in 0.55..1.00 -> 141..256 */
+            uint32_t surge_q8 = 141u + (((uint32_t)(fx_wave_i8(surge_ph) + 128) * 115u) / 255u);
+            r = 255u; g = 235u; b = 205u;
+            level_q8 = surge_q8;
+        } else { /* ST_STEADY */
+            r = 255u; g = 214u; b = 170u;
+            level_q8 = ((uint32_t)cov_q8 * WARM_WHITE_CAP_Q8) >> 8;
+        }
 
+        int y = 7 - row_from_bottom;
         for (int x = 0; x < 8; ++x) {
-            int32_t g_col = col_g[x];
-            if (g_col <= 0) {
+            uint32_t gain = COL_GAIN[x];
+            if (gain == 0u) {
                 dst->rgb[y][x][0] = 0u;
                 dst->rgb[y][x][1] = 0u;
                 dst->rgb[y][x][2] = 0u;
                 continue;
             }
-            int32_t v = (row_e * g_col) >> 8;
-            int32_t c_v = (crest * g_col) >> 8;
-
-            /* Pure deep emerald tail -> subtle mint-aqua luminous peak. */
-            int32_t r = (c_v * 95) >> 8;
-            int32_t g = v;
-            int32_t b = ((v * 24) >> 8) + ((c_v * 115) >> 8);
-
-            dst->rgb[y][x][0] = fx_clamp_u8(r);
-            dst->rgb[y][x][1] = fx_clamp_u8(g);
-            dst->rgb[y][x][2] = fx_clamp_u8(b);
+            uint32_t lg_q8 = (level_q8 * gain) >> 8;
+            dst->rgb[y][x][0] = fx_clamp_u8((int32_t)((r * lg_q8) >> 8));
+            dst->rgb[y][x][1] = fx_clamp_u8((int32_t)((g * lg_q8) >> 8));
+            dst->rgb[y][x][2] = fx_clamp_u8((int32_t)((b * lg_q8) >> 8));
         }
     }
 }

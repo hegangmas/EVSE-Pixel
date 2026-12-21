@@ -148,6 +148,10 @@ def test_render_power_controls_flow_speed():
     assert a != b
     still = _sample("charging", soc=60, power=0.0)
     assert render_frame(still, 0.0) == render_frame(still, 5.0)
+    # Explicit integrated flow_phase decouples wave position from anim_t.
+    p1 = render_frame(sample, 10.0, charger_kw=7.0, flow_phase=0.25)
+    p2 = render_frame(sample, 99.0, charger_kw=7.0, flow_phase=0.25)
+    assert p1 == p2
 
 
 def test_render_state_colours_and_brightness_caps():
@@ -244,3 +248,27 @@ def test_replay_with_mock_device(studio_url):
     assert code == 200 and status["streaming"]
     _req(f"{studio_url}/api/replay/stop", {})
     _req(f"{studio_url}/api/disconnect", {})
+
+
+def test_complete_replay_settles_to_warm_white(studio_url):
+    code, snap = _req(f"{studio_url}/api/replay/start",
+                      {"session_id": "typical-night", "speed": 1000})
+    assert code == 200
+    code, detail = _req(f"{studio_url}/api/replay/session?id=typical-night")
+    assert code == 200
+    complete_t = next(e["t_s"] for e in detail["events"]
+                      if e["type"] == "charge_complete")
+    # Tail must exceed 3 s even at default (~60 s) speed.
+    assert (detail["duration_s"] - complete_t) / detail["default_speed"] > 3.0
+    # Seek just before the end and let it finish while celebrating.
+    _req(f"{studio_url}/api/replay/seek", {"position_s": detail["duration_s"] - 100})
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        _, snap = _req(f"{studio_url}/api/replay/status")
+        if snap["finished"]:
+            break
+        time.sleep(0.05)
+    assert snap["finished"] and snap["state"] == "complete"
+    steady = render_frame(_sample("complete", soc=snap["soc"]), 0.0, state_age_s=999.0)
+    frame = bytes.fromhex(snap["frame_hex"])
+    assert max(frame) == max(steady)

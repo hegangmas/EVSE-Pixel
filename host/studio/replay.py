@@ -174,8 +174,9 @@ def generate_session(
     else:
         events.append({"t_s": t, "type": "charge_complete"})
         add(t, "complete", soc, 0.0, energy)
-        # Warm-white steady tail so the complete state is visible in replay.
-        tail_end = t + 600.0
+        # Warm-white steady tail so the 3 s celebration finishes and settles
+        # into steady warm white during default ~60 s replay.
+        tail_end = t + 1800.0
         while t < tail_end:
             t = min(tail_end, t + 300.0)
             add(t, "complete", soc, 0.0, energy)
@@ -275,7 +276,8 @@ def _mix(a, b, frac):
 
 
 def render_frame(sample: dict, anim_t: float, charger_kw: float = 7.0,
-                 state_age_s: float = 999.0) -> bytes:
+                 state_age_s: float = 999.0,
+                 flow_phase: float | None = None) -> bytes:
     """Render one 8x8 RGB frame (192 bytes, y/x/RGB) for an interpolated sample.
 
     Semantics (doc section 4): SOC = column fill height with sub-row
@@ -305,7 +307,9 @@ def render_frame(sample: dict, anim_t: float, charger_kw: float = 7.0,
         if state == "charging":
             frac = min(1.0, power / charger_kw) if charger_kw > 0 else 0.0
             # Rated power -> 2.4 s flow period (matches firmware flow effect).
-            cycles = anim_t * (frac / 2.4)
+            # Prefer integrated flow_phase from the engine so power taper slows
+            # the wave down smoothly instead of reversing/accelerating it.
+            cycles = (anim_t * (frac / 2.4)) if flow_phase is None else flow_phase
             wave = 0.72 + 0.28 * math.sin(
                 2.0 * math.pi * (row_from_bottom / 8.0 - cycles))
             base = (26.0, 205.0, 88.0)
@@ -365,6 +369,7 @@ class ReplayEngine:
         self._speed: float | None = None  # None = default (~60 s total)
         self._loop = False
         self._anim_t = 0.0
+        self._flow_phase = 0.0
         self._state_age_s = 999.0
         self._last_state: str | None = None
         self._last_frame = bytes(192)
@@ -454,6 +459,7 @@ class ReplayEngine:
             self._loop = bool(loop)
             self._playing = True
             self._finished = False
+            self._flow_phase = 0.0
             self._state_age_s = 999.0
             self._last_state = None
             self._device_error = None
@@ -552,6 +558,7 @@ class ReplayEngine:
                 self._anim_t,
                 charger_kw=float(self._session.get("charger_kw") or 7.0),
                 state_age_s=self._state_age_s,
+                flow_phase=self._flow_phase,
             )
             self._last_frame = frame
         try:
@@ -589,7 +596,18 @@ class ReplayEngine:
                             self._playing = False
                             self._finished = True
                     sample = interpolate(self._session, self._position_s)
-                    if sample["state"] != self._last_state:
+                    if sample["state"] == "charging":
+                        charger_kw = float(self._session.get("charger_kw") or 7.0)
+                        frac = (
+                            min(1.0, max(0.0, float(sample["power_kw"])) / charger_kw)
+                            if charger_kw > 0 else 0.0
+                        )
+                        self._flow_phase = (self._flow_phase + dt * (frac / 2.4)) % 1.0
+                    if self._finished and sample["state"] == "complete":
+                        # Never freeze mid-celebration; settle on steady warm white.
+                        self._last_state = "complete"
+                        self._state_age_s = 999.0
+                    elif sample["state"] != self._last_state:
                         self._last_state = sample["state"]
                         self._state_age_s = 0.0
                     else:
