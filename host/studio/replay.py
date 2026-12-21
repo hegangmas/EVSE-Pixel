@@ -320,8 +320,9 @@ def render_frame(sample: dict, anim_t: float, charger_kw: float = 7.0,
             base = (26.0, 205.0, 88.0)
             crest = (150.0, 255.0, 196.0)
             colour = _mix(base, crest, max(0.0, (wave - 0.86) / 0.14))
-            if soc >= 80.0:  # trickle: slight warm shift
-                colour = _mix(colour, (240.0, 170.0, 60.0), 0.25)
+            if soc > 80.0:  # trickle: fade in 25% warm shift across 80..85% SOC
+                tint = min(1.0, (soc - 80.0) / 5.0) * 0.25
+                colour = _mix(colour, (240.0, 170.0, 60.0), tint)
             level = coverage * wave
         elif state == "plugged":
             colour = (255.0, 158.0, 64.0)

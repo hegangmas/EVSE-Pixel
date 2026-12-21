@@ -88,7 +88,7 @@ def _diff_stats(a: bytes, b: bytes) -> tuple[int, float]:
 
 
 def _fw_charging_phase(t_ms: int) -> float:
-    """Exact phase (in cycles) matching firmware flow.c integer integral."""
+    """Exact sub-step phase (in cycles) matching firmware flow.c integer integral."""
     t_plug_end = 2000
     t_flat_end = 41000
     t_trickle_end = 57000
@@ -97,13 +97,13 @@ def _fw_charging_phase(t_ms: int) -> float:
     p_min_q8 = 56
     if t_ms < t_flat_end:
         dt = t_ms - t_plug_end
-        return ((dt * p_full_q8) // rated_period_ms) / 256.0
-    flat_end_ph = ((t_flat_end - t_plug_end) * p_full_q8) // rated_period_ms
+        return ((dt * p_full_q8 * 256) // rated_period_ms) / 65536.0
+    flat_end_ph_q8 = ((t_flat_end - t_plug_end) * p_full_q8 * 256) // rated_period_ms
     dt = t_ms - t_flat_end
     span = t_trickle_end - t_flat_end
     u_q10 = (dt * 1024) // span
     avg_p_q8 = p_full_q8 - (((p_full_q8 - p_min_q8) * u_q10) >> 11)
-    return (flat_end_ph + (dt * avg_p_q8) // rated_period_ms) / 256.0
+    return (flat_end_ph_q8 + (dt * avg_p_q8 * 256) // rated_period_ms) / 65536.0
 
 
 def _fw_soc(t_ms: int) -> float:

@@ -37,6 +37,32 @@ static uint32_t mix_u8(uint32_t a, uint32_t b, uint32_t frac_q8) {
     return (a * (256u - frac_q8) + b * frac_q8 + 128u) >> 8;
 }
 
+/* Quarter-wave sine table: round(sin(i * pi / 128) * 127) for i = 0..64. */
+static const int8_t SIN_QTR[65] = {
+      0,   3,   6,   9,  12,  16,  19,  22,  25,  28,  31,  34,  37,  40,  43,  46,
+     49,  51,  54,  57,  60,  63,  65,  68,  71,  73,  76,  78,  81,  83,  85,  88,
+     90,  92,  94,  96,  98, 100, 102, 104, 106, 107, 109, 111, 112, 113, 115, 116,
+    117, 118, 120, 121, 122, 122, 123, 124, 125, 125, 126, 126, 126, 127, 127, 127,
+    127
+};
+
+static int32_t sin_step_i8(uint32_t step) {
+    step &= 255u;
+    if (step < 64u)  return  (int32_t)SIN_QTR[step];
+    if (step < 128u) return  (int32_t)SIN_QTR[128u - step];
+    if (step < 192u) return -(int32_t)SIN_QTR[step - 128u];
+    return -(int32_t)SIN_QTR[256u - step];
+}
+
+/* Linearly interpolated sine from Q8 phase (65536 = full cycle) -> -127..127. */
+static int32_t wave_interp_i8(uint32_t ph_q8) {
+    uint32_t idx = (ph_q8 >> 8) & 255u;
+    uint32_t frac = ph_q8 & 255u;
+    int32_t a = sin_step_i8(idx);
+    int32_t b = sin_step_i8((idx + 1u) & 255u);
+    return a + (((b - a) * (int32_t)frac) >> 8);
+}
+
 static uint32_t breath_q8(uint32_t t_ms, uint32_t period_ms, uint32_t lo_q8, uint32_t hi_q8) {
     uint32_t ph = ((t_ms % period_ms) * 256u) / period_ms;
     uint32_t w = (uint32_t)(fx_wave_i8(ph) + 128); /* 0..255 */
@@ -47,8 +73,8 @@ void flow_render(Frame *dst, uint32_t elapsed_ms) {
     uint32_t t = elapsed_ms % T_LOOP_MS;
 
     enum { ST_PLUGGED, ST_CHARGING, ST_TRICKLE, ST_CELEBRATE, ST_STEADY } state;
-    uint32_t soc_q8;       /* 0..25600 (100% = 25600) */
-    uint32_t flow_ph = 0u; /* 0..255 wave phase (analytical integral of power) */
+    uint32_t soc_q8;          /* 0..25600 (100% = 25600) */
+    uint32_t flow_ph_q8 = 0u; /* 1/65536 cycle (sub-step phase, analytical integral) */
 
     if (t < T_PLUG_END_MS) {
         state = ST_PLUGGED;
@@ -58,10 +84,10 @@ void flow_render(Frame *dst, uint32_t elapsed_ms) {
         uint32_t span = T_FLAT_END_MS - T_PLUG_END_MS;
         state = ST_CHARGING;
         soc_q8 = (32u * 256u) + (dt * (48u * 256u)) / span;
-        flow_ph = (dt * POWER_FULL_Q8) / RATED_PERIOD_MS;
+        flow_ph_q8 = (dt * POWER_FULL_Q8 * 256u) / RATED_PERIOD_MS;
     } else if (t < T_TRICKLE_END_MS) {
         uint32_t flat_span = T_FLAT_END_MS - T_PLUG_END_MS;
-        uint32_t flat_end_ph = (flat_span * POWER_FULL_Q8) / RATED_PERIOD_MS;
+        uint32_t flat_end_ph_q8 = (flat_span * POWER_FULL_Q8 * 256u) / RATED_PERIOD_MS;
         uint32_t dt = t - T_FLAT_END_MS;
         uint32_t span = T_TRICKLE_END_MS - T_FLAT_END_MS;
         uint32_t u_q10 = (dt * 1024u) / span; /* 0..1024 */
@@ -70,7 +96,7 @@ void flow_render(Frame *dst, uint32_t elapsed_ms) {
         state = ST_TRICKLE;
         soc_q8 = (80u * 256u) + (((dt * (10u * 256u)) / span) * avg_p_q8) / 154u;
         if (soc_q8 > 90u * 256u) soc_q8 = 90u * 256u;
-        flow_ph = flat_end_ph + (dt * avg_p_q8) / RATED_PERIOD_MS;
+        flow_ph_q8 = flat_end_ph_q8 + (dt * avg_p_q8 * 256u) / RATED_PERIOD_MS;
     } else if (t < T_CELEB_END_MS) {
         state = ST_CELEBRATE;
         soc_q8 = 90u * 256u;
@@ -103,10 +129,9 @@ void flow_render(Frame *dst, uint32_t elapsed_ms) {
             r = 255u; g = 158u; b = 64u;
             level_q8 = ((uint32_t)cov_q8 * breath_q8(t, 3000u, 31u, 108u)) >> 8;
         } else if (state == ST_CHARGING || state == ST_TRICKLE) {
-            uint32_t ph = ((uint32_t)(row_from_bottom * 32) - flow_ph) & 255u;
-            /* wave = 0.72 + 0.28 * sin(...) in 0.44..1.00 -> 112..255 Q8.
-             * fx_wave_i8 is -cos shaped, so add +64 to align with sin. */
-            int32_t w_raw = 184 + (fx_wave_i8(ph + 64u) * 72) / 128;
+            uint32_t ph_q8 = (uint32_t)(row_from_bottom * 32 * 256) - flow_ph_q8;
+            /* wave = 0.72 + 0.28 * sin(...) in 0.44..1.00 -> 112..255 Q8. */
+            int32_t w_raw = 184 + (wave_interp_i8(ph_q8) * 72) / 127;
             uint32_t wave_q8 = w_raw < 0 ? 0u : (w_raw > 256 ? 256u : (uint32_t)w_raw);
             uint32_t crest_q8 = 0u;
             if (wave_q8 > 220u) {
@@ -116,10 +141,16 @@ void flow_render(Frame *dst, uint32_t elapsed_ms) {
             r = mix_u8(26u, 150u, crest_q8);
             g = mix_u8(205u, 255u, crest_q8);
             b = mix_u8(88u, 196u, crest_q8);
-            if (state == ST_TRICKLE) {
-                r = mix_u8(r, 240u, 64u); /* 25% warm tint */
-                g = mix_u8(g, 170u, 64u);
-                b = mix_u8(b, 60u, 64u);
+            if (soc_q8 > 80u * 256u) {
+                /* Smoothly fade in 25% warm tint across 80%..85% SOC. */
+                uint32_t ramp_q8 = ((soc_q8 - 80u * 256u) * 256u) / (5u * 256u);
+                if (ramp_q8 > 256u) ramp_q8 = 256u;
+                uint32_t tint_q8 = (ramp_q8 * 64u + 128u) >> 8;
+                if (tint_q8 > 0u) {
+                    r = mix_u8(r, 240u, tint_q8);
+                    g = mix_u8(g, 170u, tint_q8);
+                    b = mix_u8(b, 60u, tint_q8);
+                }
             }
             level_q8 = ((uint32_t)cov_q8 * wave_q8 + 128u) >> 8;
         } else if (state == ST_CELEBRATE) {
