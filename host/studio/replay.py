@@ -18,6 +18,11 @@ DEFAULT_PLAY_SECONDS = 60.0
 TICK_INTERVAL = 0.05  # 20 fps device push; firmware stream timeout is 500 ms
 EMIT_INTERVAL = 0.1  # 10 Hz SSE snapshots
 
+# Device profile aligned with firmware effect #7 (case 6, Flow):
+# keep in sync with firmware/services/scheduler/app.c fx_cal[6] and app_select_effect().
+REPLAY_BRIGHTNESS = 100
+REPLAY_CALIBRATION = (22, (32, 100, 34), 1)  # (gamma10, gain RGB, deghost)
+
 
 # --------------------------------------------------------------------------
 # Session model
@@ -464,6 +469,7 @@ class ReplayEngine:
             self._last_state = None
             self._device_error = None
             snap = self._snapshot_locked()
+        self._apply_device_profile()
         self._push_frame()
         self._emit()
         return snap
@@ -546,6 +552,16 @@ class ReplayEngine:
             self._manager.emit_event("replay", self.snapshot())
         except Exception:
             pass
+
+    def _apply_device_profile(self):
+        """Align connected device brightness & calibration with firmware effect #7."""
+        gamma10, gain, deghost = REPLAY_CALIBRATION
+        try:
+            self._manager.set_brightness(REPLAY_BRIGHTNESS)
+            self._manager.calibrate(gamma10, list(gain), deghost)
+            self._device_error = None
+        except Exception as exc:  # not connected / IO error: preview only
+            self._device_error = str(exc)
 
     def _push_frame(self):
         """Render current position and push to device; degrade to preview."""
