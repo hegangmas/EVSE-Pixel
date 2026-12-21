@@ -39,6 +39,7 @@ void effect_render(Frame *frame,uint8_t mode,uint8_t progress,uint32_t elapsed);
 uint8_t effect_count(void);
 void effect_select(uint8_t id);
 uint8_t effect_selected(void);
+Result app_select_effect(uint8_t id, uint32_t now);
 #endif
 bool usb_ready(void);
 bool usb_online(void);

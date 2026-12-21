@@ -6,7 +6,7 @@
 
 enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM };
 #ifdef PIXEL_MULTI_EFFECT
-enum { GCC_LIMIT=0xC0, TX_TIMEOUT=30 };
+enum { GCC_LIMIT=0xFF, TX_TIMEOUT=30 };
 #else
 enum { GCC_LIMIT=0x20, TX_TIMEOUT=30 };
 #endif
@@ -39,22 +39,37 @@ static struct {
     uint32_t blocked_at;
 } app;
 
+#ifdef PIXEL_MULTI_EFFECT
+static const Calibration fx_cal[] = {
+    {22,{ 55,100, 52},1}, /* 0: Matrix (bright white-mint head + rich emerald tail) */
+    {22,{ 68, 30,  0},1}, /* 1: Fireplace (zero-blue rich crimson->amber-gold) */
+    {22,{ 50, 85, 88},1}, /* 2: Aurora (deep cyan-emerald & violet) */
+    {22,{ 42, 68, 72},1}, /* 3: Plasma (balanced jewel tones, cooler U2) */
+    {22,{ 68, 36, 30},1}, /* 4: Lava Lamp (warm gold-orange core + violet liquid) */
+    {22,{ 60, 58, 65},1}, /* 5: Fireworks (balanced colors, no red/white blow-out) */
+    {22,{ 32,100, 34},1}, /* 6: Flow (deep emerald + subtle mint-aqua crest) */
+};
+Result app_select_effect(uint8_t id, uint32_t now) {
+    if (id >= effect_count()) return FAULT;
+    if (app.scan == 1) return BUSY;
+    if (app.failed) return FAULT;
+    effect_select(id);
+    app.cal = id < (sizeof fx_cal / sizeof fx_cal[0]) ? fx_cal[id] : fx_cal[0];
+    app.mode = PLUG;
+    app.brightness = 100;
+    app.start = now;
+    return OK;
+}
+#endif
+
 void app_init(const AppPorts *ports, uint32_t now) {
     memset(&app,0,sizeof app);
     app.io=*ports;
 #ifdef PIXEL_MULTI_EFFECT
-    static const Calibration fx_cal[] = {
-        {22,{100, 48, 12},1}, /* 0: Matrix (deep emerald, no cyan wash) */
-        {22,{100, 28, 10},1}, /* 1: Fireplace (warm crimson-amber, no green base) */
-        {22,{100, 38, 28},1}, /* 2: Aurora (rich green + true violet) */
-        {22,{100, 36, 26},1}, /* 3: Plasma (saturated indigo/cyan/magenta/gold) */
-        {22,{100, 30, 22},1}, /* 4: Lava Lamp (deep violet + coral-gold wax) */
-        {22,{100, 36, 26},1}, /* 5: Fireworks (vivid burst colors) */
-    };
     uint8_t fx = effect_selected();
     app.cal = fx < (sizeof fx_cal / sizeof fx_cal[0]) ? fx_cal[fx] : fx_cal[0];
     app.mode=PLUG;
-    app.brightness=70;
+    app.brightness=100;
     app.start=now;
 #elif defined(PIXEL_BOOT_MATRIX)
     app.cal=(Calibration){22,{100,100,100},1};

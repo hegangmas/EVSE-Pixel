@@ -85,6 +85,12 @@ static void execute(unsigned n) {
             err = 2;
         else r = app_calibrate((Calibration){p[0], {p[1], p[2], p[3]}, p[4]});
         break;
+#ifdef PIXEL_MULTI_EFFECT
+    case 0x14:
+        if (n != 1 || p[0] >= effect_count()) err = 2;
+        else r = app_select_effect(p[0], board_ms());
+        break;
+#endif
     case 0x20:
         err = ota_begin(p, (uint16_t)n, board_ms());
         break;

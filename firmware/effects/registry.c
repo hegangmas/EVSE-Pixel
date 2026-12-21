@@ -8,7 +8,8 @@
 #include "plasma.h"
 #include "lava.h"
 #include "fireworks.h"
-enum { EFFECT_COUNT = 6 };
+#include "flow.h"
+enum { EFFECT_COUNT = 7 };
 static uint8_t active_effect;
 uint8_t effect_count(void) { return EFFECT_COUNT; }
 void effect_select(uint8_t id) { active_effect = id < EFFECT_COUNT ? id : 0; }
@@ -28,6 +29,7 @@ void effect_render(Frame *frame, uint8_t mode, uint8_t progress, uint32_t elapse
         case 3:  plasma_render(frame, elapsed);    break;
         case 4:  lava_render(frame, elapsed);      break;
         case 5:  fireworks_render(frame, elapsed); break;
+        case 6:  flow_render(frame, elapsed);      break;
         default: matrix_render(frame, elapsed);    break;
         }
         return;

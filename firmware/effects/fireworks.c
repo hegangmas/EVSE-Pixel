@@ -69,12 +69,12 @@ static const uint8_t palette[6][3] = {
 static const int16_t dir_x[10] = {  256,  207,   79,  -79, -207, -256, -207,  -79,   79,  207 };
 static const int16_t dir_y[10] = {    0,  150,  243,  243,  150,    0, -150, -243, -243, -150 };
 
-static void render_shell(uint32_t elapsed_ms, uint32_t period_ms, uint32_t seed_off) {
+static void render_shell(uint32_t elapsed_ms, uint32_t period_ms, uint32_t seed_off, int32_t x_min) {
     uint32_t cyc = elapsed_ms / period_ms;
     uint32_t age = elapsed_ms % period_ms;
     uint32_t seed = hash_u32(cyc * 73856093u + seed_off);
 
-    int32_t tx = 256 + (int32_t)(seed % 1280u);            /* 1.0 .. 6.0 */
+    int32_t tx = x_min + (int32_t)(seed % 512u);           /* separated left/right bands */
     int32_t ty = 256 + (int32_t)((seed >> 8) % 640u);      /* 1.0 .. 3.5 */
     const uint8_t *col = palette[(seed >> 16) % 6u];
     const uint8_t *inner = palette[((seed >> 16) + 2u) % 6u];
@@ -90,24 +90,18 @@ static void render_shell(uint32_t elapsed_ms, uint32_t period_ms, uint32_t seed_
         uint32_t life = period_ms - launch_ms;
         if (bt >= life) return;
 
-        /* Soft warm detonation flash (won't wash out colored burst ring). */
-        if (bt < 100u) {
-            int32_t flash = (int32_t)(((100u - bt) * 140u) / 100u);
-            add_px(tx, ty, 255, 220, 160, flash);
-        }
-
         int32_t fade = (int32_t)(((life - bt) * 255u) / life);
         fade = (fade * fade) >> 8;
 
         int32_t radius = (int32_t)((bt * 960u) / life);
         int32_t grav = (int32_t)((bt * bt) / 2500u);
 
-        /* Outer color ring. */
+        /* Outer color ring (slightly trimmed brightness prevents white-ball pileup). */
         for (unsigned i = 0; i < 10u; ++i) {
             uint32_t sp = 195u + (hash_u32(seed + i * 37u) % 85u);
             int32_t px = tx + ((dir_x[i] * radius * (int32_t)sp) >> 16);
             int32_t py = ty + ((dir_y[i] * radius * (int32_t)sp) >> 16) + grav;
-            int32_t bri = (fade * 210) >> 8;
+            int32_t bri = (fade * 145) >> 8;
             if (bt > life / 2u && ((bt / 55u + i) & 1u) == 0u) bri = (bri * 3) / 5;
             add_px(px, py, col[0], col[1], col[2], bri);
         }
@@ -118,7 +112,7 @@ static void render_shell(uint32_t elapsed_ms, uint32_t period_ms, uint32_t seed_
             unsigned d = i * 2u + 1u;
             int32_t px = tx + ((dir_x[d] * in_r) >> 8);
             int32_t py = ty + ((dir_y[d] * in_r) >> 8) + grav / 2;
-            int32_t bri = (fade * 180) >> 8;
+            int32_t bri = (fade * 125) >> 8;
             if (bt > 650u && ((bt / 45u + i) & 1u) == 0u) {
                 add_px(px, py, 255, 225, 130, bri);
             } else {
@@ -137,8 +131,8 @@ void fireworks_render(Frame *dst, uint32_t elapsed_ms) {
     }
     last_ms = elapsed_ms;
 
-    render_shell(elapsed_ms, 1900u, 11u);
-    render_shell(elapsed_ms + 950u, 2200u, 97u);
+    render_shell(elapsed_ms, 1900u, 11u, 256);         /* left band: 1.0..3.0 */
+    render_shell(elapsed_ms + 950u, 2200u, 97u, 1024); /* right band: 4.0..6.0 */
 
     memcpy(dst->rgb, trail, sizeof(trail));
 }

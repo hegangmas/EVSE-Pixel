@@ -55,14 +55,14 @@ void plasma_render(Frame *dst, uint32_t elapsed_ms) {
             uint8_t rgb[3];
             palette_rgb(p_idx, rgb);
 
-            /* Higher contrast shading without white blow-out. */
+            /* Deep jewel-tone contrast with dark troughs (no flat glow). */
             int32_t crest = fx_wave_i8((uint32_t)(v + 128)); /* -128..127 */
-            uint32_t lum = (uint32_t)(135 + (crest * 95) / 128);
-            int32_t hi = crest > 105 ? (crest - 105) : 0;
+            int32_t l_raw = 95 + (crest * 130) / 128;
+            uint32_t lum = l_raw < 12 ? 12u : (uint32_t)l_raw;
 
-            dst->rgb[y][x][0] = fx_clamp_u8((int32_t)((rgb[0] * lum) >> 8) + hi);
-            dst->rgb[y][x][1] = fx_clamp_u8((int32_t)((rgb[1] * lum) >> 8) + hi);
-            dst->rgb[y][x][2] = fx_clamp_u8((int32_t)((rgb[2] * lum) >> 8) + hi);
+            dst->rgb[y][x][0] = fx_clamp_u8((int32_t)((rgb[0] * lum) >> 8));
+            dst->rgb[y][x][1] = fx_clamp_u8((int32_t)((rgb[1] * lum) >> 8));
+            dst->rgb[y][x][2] = fx_clamp_u8((int32_t)((rgb[2] * lum) >> 8));
         }
     }
 }

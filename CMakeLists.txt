@@ -70,6 +70,7 @@ if(CMAKE_CROSSCOMPILING)
       firmware/effects/plasma.c
       firmware/effects/lava.c
       firmware/effects/fireworks.c
+      firmware/effects/flow.c
     DEFINES PIXEL_MULTI_EFFECT)
   add_executable(link_check.elf firmware/startup/reset.c firmware/application/main.c
     firmware/drivers/is31/is31.c firmware/services/usb/usb_cdc.c tests/app_ota/link_only.c)

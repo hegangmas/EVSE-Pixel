@@ -3,13 +3,6 @@
 
 static int32_t abs_i32(int32_t v) { return v < 0 ? -v : v; }
 
-/* Three subtle twinkling arctic stars in the dark sky. */
-static const struct { uint8_t x, y, rate, phase; } stars[3] = {
-    { 1, 0, 17,  20 },
-    { 6, 1, 23, 140 },
-    { 4, 0, 29, 210 },
-};
-
 void aurora_render(Frame *dst, uint32_t elapsed_ms) {
     uint32_t t = elapsed_ms / 24u;
     int32_t nt = (int32_t)(elapsed_ms / 18u);
@@ -49,18 +42,7 @@ void aurora_render(Frame *dst, uint32_t elapsed_ms) {
                       + (i2 * (172 + (hue_shift * 64) / 256)) / 256;
 
             /* True dark arctic night sky so aurora bands pop cleanly. */
-            b += (y < 2 ? 4 : 0);
-
-            /* Subtle cold-white twinkling stars visible through thin aurora. */
-            for (unsigned s = 0; s < 3u; ++s) {
-                if (x == stars[s].x && y == stars[s].y) {
-                    int32_t tw = 128 + fx_wave_i8(elapsed_ms / stars[s].rate + stars[s].phase);
-                    int32_t star = (tw * tw) >> 10; /* 0..64 peak */
-                    r += star;
-                    g += star;
-                    b += (star * 5) / 4;
-                }
-            }
+            b += (y < 2 ? 3 : 0);
 
             dst->rgb[y][x][0] = fx_clamp_u8(r);
             dst->rgb[y][x][1] = fx_clamp_u8(g);

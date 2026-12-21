@@ -8,28 +8,16 @@ typedef struct {
     uint8_t peak;       /* depth brightness scale 0..255 */
 } DropStream;
 
-/* 8 primary streams staggered so frame 0 already feels alive and asymmetric. */
+/* 8 sparse primary streams: longer graceful tails with generous dark gaps. */
 static const DropStream primary_streams[8] = {
-    { 1380u, 1580u, 3328u, 1024u, 255u }, /* col 0: 5.4 px/s */
-    { 1020u, 1340u, 3072u, 2304u, 218u }, /* col 1: 4.0 px/s */
-    { 1680u, 1720u, 3584u,  512u, 255u }, /* col 2: 6.6 px/s */
-    { 1180u, 1460u, 3200u, 1792u, 232u }, /* col 3: 4.6 px/s */
-    { 1840u, 1620u, 3712u, 2816u, 255u }, /* col 4: 7.2 px/s */
-    {  960u, 1280u, 2944u, 1280u, 208u }, /* col 5: 3.8 px/s */
-    { 1520u, 1680u, 3456u, 2560u, 248u }, /* col 6: 5.9 px/s */
-    { 1260u, 1480u, 3168u,  256u, 226u }, /* col 7: 4.9 px/s */
-};
-
-/* Subtle secondary layer adds depth without crowding the 8x8 grid. */
-static const DropStream secondary_streams[8] = {
-    { 1380u, 1024u, 3328u, 2688u, 128u },
-    { 1020u,  960u, 3072u,  768u, 118u },
-    { 1680u, 1100u, 3584u, 2304u, 132u },
-    { 1180u,  920u, 3200u,  192u, 115u },
-    { 1840u, 1060u, 3712u,  960u, 136u },
-    {  960u,  900u, 2944u, 2752u, 112u },
-    { 1520u, 1080u, 3456u,  832u, 128u },
-    { 1260u,  980u, 3168u, 1840u, 120u },
+    { 1420u, 1400u, 4864u, 1024u, 255u }, /* col 0: 5.5 px/s, 5.5 px tail */
+    { 1040u, 1180u, 5376u, 3072u, 224u }, /* col 1: 4.1 px/s, 4.6 px tail */
+    { 1700u, 1480u, 5120u,  512u, 255u }, /* col 2: 6.6 px/s, 5.8 px tail */
+    { 1220u, 1280u, 5632u, 2560u, 236u }, /* col 3: 4.8 px/s, 5.0 px tail */
+    { 1860u, 1440u, 4736u, 3584u, 255u }, /* col 4: 7.3 px/s, 5.6 px tail */
+    {  980u, 1160u, 5248u, 1792u, 214u }, /* col 5: 3.8 px/s, 4.5 px tail */
+    { 1540u, 1460u, 5504u, 4096u, 248u }, /* col 6: 6.0 px/s, 5.7 px tail */
+    { 1280u, 1260u, 4992u,  256u, 232u }, /* col 7: 5.0 px/s, 4.9 px tail */
 };
 
 static uint8_t sat_add(uint8_t a, uint32_t b) {
@@ -60,37 +48,45 @@ static uint32_t shimmer(uint8_t x, uint8_t y, uint32_t elapsed_ms) {
 }
 
 static void render_stream(Frame *dst, uint8_t x, const DropStream *s, uint32_t elapsed_ms) {
-    uint32_t pos = (uint32_t)((((uint64_t)elapsed_ms * s->speed_q8) / 1000u + s->phase_q8) % s->span_q8);
-    int32_t head_q8 = (int32_t)pos - 256; /* enters smoothly above row 0 */
+    /* Gentle organic surge/ebb modulation so drops flow instead of sliding linearly. */
+    uint32_t ph = ((elapsed_ms / 18u) + (uint32_t)x * 37u) & 255u;
+    uint32_t tri = ph < 128u ? ph * 2u : (255u - ph) * 2u;
+    int32_t ease = (int32_t)((tri * tri * (768u - 2u * tri)) >> 16) - 128;
+    int32_t surge_q8 = (ease * 150) >> 7; /* +-150 Q8 (~0.6 px gentle pulse) */
+
+    uint32_t raw_pos = (uint32_t)((((uint64_t)elapsed_ms * s->speed_q8) / 1000u + s->phase_q8) % s->span_q8);
+    int32_t pos = (int32_t)raw_pos + surge_q8;
+    if (pos < 0) pos += (int32_t)s->span_q8;
+    int32_t head_q8 = pos - 256; /* enters smoothly above row 0 */
 
     for (uint8_t y = 0; y < 8u; ++y) {
         int32_t dist = head_q8 - (int32_t)y * 256;
         uint32_t r = 0u, g = 0u, b = 0u;
 
         if (dist > -256 && dist < 0) {
-            /* Sub-pixel leading edge: crisp bright white-green tip. */
+            /* Sub-pixel leading edge: crisp bright pure-white tip. */
             uint32_t e = (uint32_t)(dist + 256); /* 1..255 */
             uint32_t env = (e * e) >> 8;
-            r = (245u * env) >> 8;
+            r = (255u * env) >> 8;
             g = (255u * env) >> 8;
-            b = (248u * env) >> 8;
+            b = (255u * env) >> 8;
         } else if (dist >= 0 && dist < (int32_t)s->tail_q8) {
-            /* Tail decay: smooth quadratic falloff (pairs with Gamma 2.2 LUT). */
+            /* Longer emerald tail with gentle flowing shimmer. */
             uint32_t u = 256u - ((uint32_t)dist * 256u) / s->tail_q8;
             uint32_t tail = (u * u) >> 8;
             uint32_t shim = shimmer(x, y, elapsed_ms);
 
-            /* Bright white head softens into pale mint-white-green tail. */
+            /* Crisp cold-white head fading cleanly into saturated emerald green. */
             uint32_t head_mix = 0u;
-            if (dist < 320) {
-                uint32_t k = (uint32_t)(320 - dist) * 256u / 320u;
-                head_mix = (k * k) >> 8; /* 256 right at head -> 0 after ~1.25 px */
+            if (dist < 360) {
+                uint32_t k = (uint32_t)(360 - dist) * 256u / 360u;
+                head_mix = (k * k) >> 8;
             }
 
-            r = ((110u * head_mix) >> 8) + ((135u * tail) >> 8);
+            r = (255u * head_mix) >> 8;
             g = (255u * tail) >> 8;
             if (g < head_mix) g = head_mix;
-            b = ((98u * head_mix) >> 8) + ((150u * tail) >> 8);
+            b = ((245u * head_mix) >> 8) + ((18u * tail) >> 8);
 
             r = (r * shim) >> 8;
             g = (g * shim) >> 8;
@@ -121,6 +117,5 @@ void matrix_render(Frame *dst, uint32_t elapsed_ms) {
     }
     for (uint8_t x = 0; x < 8u; ++x) {
         render_stream(dst, x, &primary_streams[x], elapsed_ms);
-        render_stream(dst, x, &secondary_streams[x], elapsed_ms);
     }
 }
