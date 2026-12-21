@@ -115,6 +115,7 @@
           <button class="tab-btn" data-tab="calibrate" role="tab">调色</button>
           <button class="tab-btn" data-tab="diagnose" role="tab">诊断</button>
           <button class="tab-btn" data-tab="ota" role="tab">固件 OTA</button>
+          <button class="tab-btn" data-tab="replay" role="tab">会话回放</button>
         </div>
 
         <!-- Tab 1: 控制 -->
@@ -282,6 +283,64 @@
                 <div id="ota-progress-bar" class="progress-bar" style="width:0%"></div>
               </div>
             </div>
+          </section>
+        </div>
+
+
+        <!-- Tab 5: 充电会话回放 -->
+        <div class="tab-panel" id="panel-replay">
+          <section class="card">
+            <div class="card-head">
+              <h2>充电会话回放</h2>
+              <span id="replay-state-pill" class="pill">未开始</span>
+            </div>
+
+            <div class="control-block">
+              <span class="field-label">合成会话</span>
+              <select id="replay-session-select" class="replay-select" aria-label="合成会话"></select>
+            </div>
+
+            <div class="replay-transport">
+              <button id="btn-replay-play" class="btn btn-sm btn-primary">播放</button>
+              <button id="btn-replay-stop" class="btn btn-sm">停止</button>
+              <select id="replay-speed-select" aria-label="回放倍速">
+                <option value="default" selected>默认（约60秒）</option>
+                <option value="1">1×</option>
+                <option value="10">10×</option>
+                <option value="60">60×</option>
+                <option value="360">360×</option>
+                <option value="1000">1000×</option>
+              </select>
+              <label class="checkbox-label">
+                <input type="checkbox" id="chk-replay-loop" />
+                <span>循环</span>
+              </label>
+            </div>
+
+            <div class="control-block">
+              <div class="slider-head">
+                <label for="replay-timeline" class="field-label">时间轴</label>
+                <strong id="replay-clock">0:00 / 0:00</strong>
+              </div>
+              <div class="replay-timeline-wrap">
+                <input type="range" id="replay-timeline" min="0" max="1000" value="0" />
+                <div id="replay-events" class="replay-events"></div>
+              </div>
+            </div>
+
+            <canvas id="replay-curves" class="replay-curves" width="640" height="220"></canvas>
+            <div class="replay-legend">
+              <span><i class="dot" style="background:#2f9e63"></i> SOC %</span>
+              <span><i class="dot" style="background:#d98a2b"></i> 功率 kW</span>
+            </div>
+
+            <div class="replay-readouts">
+              <div class="diag-box"><span class="metric-label">状态</span><strong id="replay-r-state">—</strong></div>
+              <div class="diag-box"><span class="metric-label">SOC</span><strong id="replay-r-soc">—</strong></div>
+              <div class="diag-box"><span class="metric-label">功率</span><strong id="replay-r-power">—</strong></div>
+              <div class="diag-box"><span class="metric-label">累计电量</span><strong id="replay-r-energy">—</strong></div>
+            </div>
+            <p class="hint">后端持续播放：关闭页面不中断，重开自动同步。未连接设备时为纯预览，连接 Mock/实板后同步推帧。</p>
           </section>
         </div>
 

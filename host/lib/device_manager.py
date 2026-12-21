@@ -258,6 +258,10 @@ class DeviceManager:
 
     # ---- Public API (thread-safe) ----
 
+    def emit_event(self, event: str, data: dict):
+        """Publish an SSE event on the shared subscriber bus (e.g. replay)."""
+        self._emit(event, data)
+
     def get_snapshot(self) -> dict:
         return self._call(self._snapshot)
 

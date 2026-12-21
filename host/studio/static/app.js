@@ -658,6 +658,261 @@ function bindEvents() {
   });
 }
 
+
+// ---- Charging-session replay ----
+const replay = {
+  sessions: [],
+  detail: null,
+  active: false,
+  playing: false,
+  scrubbing: false,
+  position_s: 0,
+  duration_s: 0,
+};
+
+const REPLAY_STATE_NAMES = {
+  unplugged: "未插枪",
+  plugged: "已插枪",
+  waiting: "等待（谷电）",
+  charging: "充电中",
+  complete: "已充满",
+  fault: "故障",
+};
+const REPLAY_EVENT_NAMES = {
+  plug_in: "插枪",
+  wait_start: "开始等待",
+  charge_start: "开始充电",
+  taper_start: "进入涓流",
+  charge_complete: "充电完成",
+  fault: "故障",
+};
+
+function fmtClock(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function drawReplayCurves() {
+  const canvas = $("replay-curves");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  const detail = replay.detail;
+  if (!detail || !detail.samples.length) return;
+  const duration = detail.duration_s || 1;
+  const maxPower = Math.max(1, detail.charger_kw || 7);
+  const pad = 8;
+  const plot = (get, max, colour) => {
+    ctx.beginPath();
+    detail.samples.forEach((sample, i) => {
+      const x = pad + (sample.t_s / duration) * (W - 2 * pad);
+      const y = H - pad - (get(sample) / max) * (H - 2 * pad);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  };
+  plot((sample) => sample.soc, 100, "#2f9e63");
+  plot((sample) => sample.power_kw, maxPower, "#d98a2b");
+  // Event ticks
+  ctx.fillStyle = "#b87333";
+  for (const ev of detail.events || []) {
+    const x = pad + (ev.t_s / duration) * (W - 2 * pad);
+    ctx.fillRect(x - 1, H - pad - 8, 2, 8);
+  }
+  // Playhead
+  const px = pad + (replay.position_s / duration) * (W - 2 * pad);
+  ctx.strokeStyle = "#2c2925";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(px, pad);
+  ctx.lineTo(px, H - pad);
+  ctx.stroke();
+}
+
+function renderReplayEvents() {
+  const box = $("replay-events");
+  box.innerHTML = "";
+  const detail = replay.detail;
+  if (!detail || !detail.duration_s) return;
+  for (const ev of detail.events || []) {
+    const btn = document.createElement("button");
+    btn.className = "replay-event" + (ev.type === "fault" ? " is-fault" : "");
+    btn.style.left = `${(ev.t_s / detail.duration_s) * 100}%`;
+    btn.title = `${REPLAY_EVENT_NAMES[ev.type] || ev.type} · ${fmtClock(ev.t_s)}`;
+    btn.addEventListener("click", async () => {
+      try {
+        applyReplaySnapshot(await api("/api/replay/seek", { position_s: ev.t_s }));
+      } catch (err) {
+        setMessage(`跳转失败：${err.message}`, true);
+      }
+    });
+    box.appendChild(btn);
+  }
+}
+
+async function loadReplayDetail(sessionId) {
+  replay.detail = await api(`/api/replay/session?id=${encodeURIComponent(sessionId)}`);
+  replay.duration_s = replay.detail.duration_s;
+  renderReplayEvents();
+  drawReplayCurves();
+}
+
+async function refreshReplaySessions() {
+  const { sessions } = await api("/api/replay/sessions");
+  replay.sessions = sessions;
+  const sel = $("replay-session-select");
+  sel.innerHTML = "";
+  for (const item of sessions) {
+    const opt = document.createElement("option");
+    opt.value = item.id;
+    opt.textContent = `${item.name}（${fmtClock(item.duration_s)}）`;
+    sel.appendChild(opt);
+  }
+  if (sessions.length) await loadReplayDetail(sel.value);
+  const snap = await api("/api/replay/status");
+  applyReplaySnapshot(snap);
+}
+
+function applyReplaySnapshot(snap) {
+  if (!snap) return;
+  replay.active = Boolean(snap.active);
+  replay.playing = Boolean(snap.playing);
+  replay.position_s = snap.position_s || 0;
+  if (snap.duration_s) replay.duration_s = snap.duration_s;
+  $("btn-replay-play").textContent = replay.playing ? "暂停" : "播放";
+  $("chk-replay-loop").checked = Boolean(snap.loop);
+  const stateName = snap.state ? (REPLAY_STATE_NAMES[snap.state] || snap.state) : "未开始";
+  $("replay-state-pill").textContent = snap.active
+    ? `${stateName}${snap.fault_code ? " · " + snap.fault_code : ""}`
+    : "未开始";
+  $("replay-r-state").textContent = snap.active ? stateName : "—";
+  $("replay-r-soc").textContent = snap.soc == null ? "—" : `${snap.soc.toFixed(1)}%`;
+  $("replay-r-power").textContent = snap.power_kw == null ? "—" : `${snap.power_kw.toFixed(2)} kW`;
+  $("replay-r-energy").textContent = snap.energy_kwh == null ? "—" : `${snap.energy_kwh.toFixed(2)} kWh`;
+  $("replay-clock").textContent = `${fmtClock(replay.position_s)} / ${fmtClock(replay.duration_s)}`;
+  if (!replay.scrubbing && replay.duration_s > 0) {
+    $("replay-timeline").value = String(Math.round((replay.position_s / replay.duration_s) * 1000));
+  }
+  if (snap.session_id && $("replay-session-select").value !== snap.session_id) {
+    $("replay-session-select").value = snap.session_id;
+    loadReplayDetail(snap.session_id).catch(() => {});
+  }
+  if (replay.active && snap.frame_hex) {
+    for (let i = 0; i < 192; i++) {
+      state.frame[i] = parseInt(snap.frame_hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    renderAllCells();
+    updateModeHighlight(5);
+  }
+  drawReplayCurves();
+}
+
+function bindReplayEvents() {
+  $("replay-session-select").addEventListener("change", async (e) => {
+    try {
+      await loadReplayDetail(e.target.value);
+      replay.position_s = 0;
+      drawReplayCurves();
+    } catch (err) {
+      setMessage(`加载会话失败：${err.message}`, true);
+    }
+  });
+
+  $("btn-replay-play").addEventListener("click", async () => {
+    try {
+      if (replay.playing) {
+        applyReplaySnapshot(await api("/api/replay/pause", {}));
+        setMessage("回放已暂停（板子保持当前帧）。");
+      } else if (replay.active) {
+        applyReplaySnapshot(await api("/api/replay/resume", {}));
+        setMessage("回放继续。");
+      } else {
+        const speedVal = $("replay-speed-select").value;
+        const snap = await api("/api/replay/start", {
+          session_id: $("replay-session-select").value,
+          speed: speedVal === "default" ? null : Number(speedVal),
+          loop: $("chk-replay-loop").checked,
+        });
+        applyReplaySnapshot(snap);
+        setMessage(`开始回放：${snap.name}，约 ${Math.round(snap.duration_s / snap.speed)} 秒播完。`);
+      }
+    } catch (err) {
+      setMessage(`回放操作失败：${err.message}`, true);
+    }
+  });
+
+  $("btn-replay-stop").addEventListener("click", async () => {
+    try {
+      applyReplaySnapshot(await api("/api/replay/stop", {}));
+      replay.active = false;
+      state.frame.fill(0);
+      renderAllCells();
+      setMessage("回放已停止。");
+    } catch (err) {
+      setMessage(`停止失败：${err.message}`, true);
+    }
+  });
+
+  $("replay-speed-select").addEventListener("change", async (e) => {
+    if (!replay.active) return;
+    try {
+      const val = e.target.value;
+      applyReplaySnapshot(await api("/api/replay/speed", {
+        speed: val === "default" ? null : Number(val),
+      }));
+    } catch (err) {
+      setMessage(`变速失败：${err.message}`, true);
+    }
+  });
+
+  $("chk-replay-loop").addEventListener("change", async (e) => {
+    if (!replay.active) return;
+    try {
+      applyReplaySnapshot(await api("/api/replay/loop", { loop: e.target.checked }));
+    } catch (err) {
+      setMessage(err.message, true);
+    }
+  });
+
+  let seekTimer = null;
+  const timeline = $("replay-timeline");
+  timeline.addEventListener("pointerdown", () => { replay.scrubbing = true; });
+  window.addEventListener("pointerup", () => { replay.scrubbing = false; });
+  timeline.addEventListener("input", (e) => {
+    if (!replay.duration_s) return;
+    const pos = (Number(e.target.value) / 1000) * replay.duration_s;
+    replay.position_s = pos;
+    $("replay-clock").textContent = `${fmtClock(pos)} / ${fmtClock(replay.duration_s)}`;
+    drawReplayCurves();
+    clearTimeout(seekTimer);
+    seekTimer = setTimeout(async () => {
+      try {
+        if (!replay.active) {
+          const speedVal = $("replay-speed-select").value;
+          await api("/api/replay/start", {
+            session_id: $("replay-session-select").value,
+            speed: speedVal === "default" ? null : Number(speedVal),
+            loop: $("chk-replay-loop").checked,
+          });
+          applyReplaySnapshot(await api("/api/replay/pause", {}));
+        }
+        applyReplaySnapshot(await api("/api/replay/seek", { position_s: pos }));
+      } catch (err) {
+        setMessage(`拖动定位失败：${err.message}`, true);
+      }
+    }, 60);
+  });
+}
+
 function connectSSE() {
   const es = new EventSource("/api/events");
   es.addEventListener("connection", (ev) => {
@@ -665,6 +920,9 @@ function connectSSE() {
   });
   es.addEventListener("status", (ev) => {
     updateTelemetry(JSON.parse(ev.data));
+  });
+  es.addEventListener("replay", (ev) => {
+    applyReplaySnapshot(JSON.parse(ev.data));
   });
   es.addEventListener("ota_progress", (ev) => {
     const d = JSON.parse(ev.data);
@@ -680,7 +938,8 @@ function connectSSE() {
 async function boot() {
   initGrid();
   bindEvents();
-  await Promise.all([refreshPorts(), refreshPresets(), refreshFirmwares()]);
+  bindReplayEvents();
+  await Promise.all([refreshPorts(), refreshPresets(), refreshFirmwares(), refreshReplaySessions()]);
   const snap = await api("/api/status");
   applySnapshot(snap);
   connectSSE();

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from host.lib.device_manager import DeviceManager, list_serial_ports
+from host.studio.replay import ReplayEngine
 from tools.package_ota import app_info
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -66,6 +67,7 @@ class StudioServer(ThreadingHTTPServer):
 
     def __init__(self, server_address, manager: DeviceManager):
         self.manager = manager
+        self.replay = ReplayEngine(manager)
         super().__init__(server_address, StudioHandler)
 
 
@@ -126,6 +128,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         try:
             snap = self.server.manager.get_snapshot()
             self._write_sse("connection", snap)
+            # Replay keeps playing with the page closed; sync on (re)connect.
+            self._write_sse("replay", self.server.replay.snapshot())
             while True:
                 try:
                     event, data = q.get(timeout=15.0)
@@ -153,6 +157,20 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/presets":
             self._send_json(HTTPStatus.OK, load_presets())
+            return
+        if path == "/api/replay/sessions":
+            self._send_json(HTTPStatus.OK, {"sessions": self.server.replay.list_sessions()})
+            return
+        if path == "/api/replay/session":
+            from urllib.parse import parse_qs, urlparse
+            session_id = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+            try:
+                self._send_json(HTTPStatus.OK, self.server.replay.get_session_detail(session_id))
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        if path == "/api/replay/status":
+            self._send_json(HTTPStatus.OK, self.server.replay.snapshot())
             return
         if path == "/api/firmware":
             self._send_json(HTTPStatus.OK, {"items": list_local_firmwares()})
@@ -216,6 +234,34 @@ class StudioHandler(BaseHTTPRequestHandler):
                 gain = [int(v) for v in body["gain"]]
                 self._send_json(HTTPStatus.OK, save_preset(name, gain))
                 return
+            if path.startswith("/api/replay/"):
+                replay = self.server.replay
+                action = path.rsplit("/", 1)[-1]
+                if action == "start":
+                    speed = body.get("speed")
+                    snap = replay.start(
+                        str(body.get("session_id", "")),
+                        speed=float(speed) if speed is not None else None,
+                        loop=bool(body.get("loop", False)),
+                    )
+                elif action == "pause":
+                    snap = replay.pause()
+                elif action == "resume":
+                    snap = replay.resume()
+                elif action == "stop":
+                    snap = replay.stop()
+                elif action == "seek":
+                    snap = replay.seek(float(body["position_s"]))
+                elif action == "speed":
+                    speed = body.get("speed")
+                    snap = replay.set_speed(float(speed) if speed is not None else None)
+                elif action == "loop":
+                    snap = replay.set_loop(bool(body.get("loop", False)))
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+                    return
+                self._send_json(HTTPStatus.OK, snap)
+                return
             if path == "/api/scan":
                 self._send_json(HTTPStatus.OK, mgr.scan())
                 return
@@ -269,6 +315,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nShutting down...", flush=True)
     finally:
+        httpd.replay.close()
         httpd.server_close()
         manager.close()
 
