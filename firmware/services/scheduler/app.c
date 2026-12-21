@@ -4,7 +4,7 @@
 #endif
 #include <string.h>
 
-enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM };
+enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM, CHARGE_SEMANTIC };
 #ifdef PIXEL_MULTI_EFFECT
 enum { GCC_LIMIT=0xFF, TX_TIMEOUT=30 };
 #else
@@ -37,6 +37,12 @@ static struct {
     uint8_t mode, progress, brightness, next;
     bool initialized, pending, failed, blocked;
     uint32_t blocked_at;
+#ifdef PIXEL_MULTI_EFFECT
+    ChargeV2State charge_state;
+    ChargeV2Input charge_input;
+    uint32_t charge_last_rx;
+    uint32_t charge_last_step;
+#endif
 } app;
 
 #ifdef PIXEL_MULTI_EFFECT
@@ -58,6 +64,25 @@ Result app_select_effect(uint8_t id, uint32_t now) {
     app.mode = PLUG;
     app.brightness = 100;
     app.start = now;
+    return OK;
+}
+Result app_charge_state(const ChargeV2Input *in, uint32_t now) {
+    if (!in || in->state > CV2_FAULT || in->soc_x10 > 1000u ||
+        in->target_soc > 100u || in->fault_level > CV2_FAULT_CRITICAL) {
+        return FAULT;
+    }
+    if (app.scan == 1) return BUSY;
+    if (app.failed) return FAULT;
+    if (app.mode != CHARGE_SEMANTIC) {
+        app.cal = fx_cal[6];
+        app.brightness = 100;
+        app.start = now;
+        charge_v2_init(&app.charge_state);
+        app.charge_last_step = now;
+        app.mode = CHARGE_SEMANTIC;
+    }
+    app.charge_input = *in;
+    app.charge_last_rx = now;
     return OK;
 }
 #endif
@@ -219,6 +244,17 @@ static void schedule(uint32_t now) {
     Frame f={0};
     if (app.brightness && app.mode) {
         if (app.mode==STREAM) f=app.stream;
+#ifdef PIXEL_MULTI_EFFECT
+        else if (app.mode==CHARGE_SEMANTIC) {
+            ChargeV2Input in = app.charge_input;
+            if (now - app.charge_last_rx >= 10000u) in.flags |= CV2_FLAG_STALE;
+            uint32_t dt = now - app.charge_last_step;
+            if (dt > 100u) dt = 100u;
+            app.charge_last_step = now;
+            charge_v2_step(&app.charge_state, &in, dt);
+            charge_v2_render(&app.charge_state, &f);
+        }
+#endif
         else app.io.render(&f,app.mode,app.progress,now-app.start);
     }
     uint8_t *out=app.pwm[app.next];

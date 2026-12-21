@@ -94,6 +94,20 @@ class MockDevice:
         self.stream_at = time.monotonic()
         self.mode = 5
 
+    def send_charge_state(self, state: int, soc_x10: int, power_w: int, rated_w: int,
+                          target_soc: int = 0, fault_level: int = 0, fault_code: int = 0,
+                          eta_min: int = 0xFFFF, flags: int = 0):
+        if not (0 <= state <= 5 and 0 <= soc_x10 <= 1000 and 0 <= target_soc <= 100 and 0 <= fault_level <= 3):
+            raise ValueError("invalid charge state parameters")
+        self._advance()
+        self.mode = 6
+        self.brightness = 100
+        self.charge_state = {
+            "state": state, "soc_x10": soc_x10, "power_w": power_w, "rated_w": rated_w,
+            "target_soc": target_soc, "fault_level": fault_level, "fault_code": fault_code,
+            "eta_min": eta_min, "flags": flags,
+        }
+
     def calibrate(self, gamma10: int, gain: list[int], deghost: int):
         if not (10 <= gamma10 <= 30 and len(gain) == 3 and all(0 <= g <= 100 for g in gain) and deghost in (0, 1)):
             raise ValueError("invalid calibration parameters")
@@ -146,6 +160,19 @@ class RealDevice:
         if len(rgb) != 192:
             raise ValueError("frame must be 192 bytes")
         self._bench.request(0x10, rgb)
+
+    def send_charge_state(self, state: int, soc_x10: int, power_w: int, rated_w: int,
+                          target_soc: int = 0, fault_level: int = 0, fault_code: int = 0,
+                          eta_min: int = 0xFFFF, flags: int = 0):
+        if not (0 <= state <= 5 and 0 <= soc_x10 <= 1000 and 0 <= target_soc <= 100 and 0 <= fault_level <= 3):
+            raise ValueError("invalid charge state parameters")
+        payload = struct.pack(
+            "<BHHHBBHHB",
+            int(state), int(soc_x10), int(power_w), int(rated_w),
+            int(target_soc), int(fault_level), int(fault_code),
+            int(eta_min), int(flags),
+        )
+        self._bench.request(0x15, payload)
 
     def calibrate(self, gamma10: int, gain: list[int], deghost: int):
         if not (10 <= gamma10 <= 30 and len(gain) == 3 and all(0 <= g <= 100 for g in gain) and deghost in (0, 1)):
@@ -288,6 +315,13 @@ class DeviceManager:
     def send_frame(self, rgb: bytes, keep_alive: bool = True) -> dict:
         return self._call(lambda: self._do_send_frame(rgb, keep_alive))
 
+    def send_charge_state(self, state: int, soc_x10: int, power_w: int, rated_w: int,
+                          target_soc: int = 0, fault_level: int = 0, fault_code: int = 0,
+                          eta_min: int = 0xFFFF, flags: int = 0) -> dict:
+        return self._call(lambda: self._do_send_charge_state(
+            state, soc_x10, power_w, rated_w, target_soc, fault_level, fault_code, eta_min, flags
+        ))
+
     def off(self) -> dict:
         return self._call(self._do_off)
 
@@ -418,6 +452,23 @@ class DeviceManager:
         self._last_frame_sent = time.monotonic()
         self._mode = 5
         return {"ok": True, "streaming": self._keep_alive}
+
+    def _do_send_charge_state(self, state: int, soc_x10: int, power_w: int, rated_w: int,
+                              target_soc: int, fault_level: int, fault_code: int,
+                              eta_min: int, flags: int) -> dict:
+        dev = self._require_dev()
+        try:
+            dev.send_charge_state(
+                state, soc_x10, power_w, rated_w, target_soc, fault_level, fault_code, eta_min, flags
+            )
+        except (OSError, TimeoutError) as exc:
+            self._handle_io_error(exc)
+            raise
+        self._keep_alive = False
+        self._board_brightness_zero = False
+        self._mode = 6
+        self._brightness = 100
+        return {"ok": True, "semantic": True}
 
     def _do_off(self) -> dict:
         dev = self._require_dev()

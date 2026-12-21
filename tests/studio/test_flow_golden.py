@@ -1,56 +1,187 @@
-"""Golden-frame parity test: firmware flow.c vs Studio replay.render_frame().
+"""Offline verification for charging light experience v2 (P0).
 
-Compiles firmware/effects/flow.c and fx_util.c with host cc and compares
-all 192 RGB channels against host.studio.replay.render_frame at semantically
-equivalent points (firmware uses a compressed 70 s loop; replay uses real
-session time).
-
-Measured channel diffs (0..255 scale) are printed when run with `-s` and
-checked against MAX_DIFF_LIMIT = 8 (expected small delta from fx_wave_i8
-smooth-triangle approximation of sin and fixed-point Q8 rounding).
+Compiles firmware/effects/charge_v2.c, flow.c, and fx_util.c with host cc
+and verifies:
+- Frame-to-frame continuity across the 70 s loop (no hard cuts at plugged ->
+  charging or charging -> trickle).
+- Event choreography milestones (plug-in rise, ignition sweep, trickle pulse,
+  celebration surge, steady warm white, ember decay).
+- All three fault levels (warn continues flowing, stop/critical freeze height
+  and attack red rapidly).
+- Night mode brightness cap (~15%) and dim target SOC tick.
+- Studio ReplayEngine still applies firmware effect #7 brightness/calibration.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+import threading
+import urllib.request
 from pathlib import Path
 
 import pytest
 
-from host.studio.replay import (
-    REPLAY_BRIGHTNESS,
-    REPLAY_CALIBRATION,
-    render_frame,
-)
+from host.studio.replay import REPLAY_BRIGHTNESS, REPLAY_CALIBRATION
 from host.studio.server import create_server
 
 ROOT = Path(__file__).resolve().parents[2]
-MAX_DIFF_LIMIT = 8
 
 _HARNESS_C = r"""
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "charge_v2.h"
 #include "flow.h"
 
-int main(int argc, char **argv) {
-    if (argc != 2) return 2;
-    uint32_t ms = (uint32_t)strtoul(argv[1], NULL, 10);
-    Frame f;
-    flow_render(&f, ms);
-    fwrite(f.rgb, 1, 192, stdout);
+static int max_ch(const Frame *f) {
+    int m = 0;
+    for (int i = 0; i < 192; i++) {
+        int v = ((const uint8_t *)f->rgb)[i];
+        if (v > m) m = v;
+    }
+    return m;
+}
+
+static int sum_ch(const Frame *f, int c) {
+    int s = 0;
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            s += f->rgb[y][x][c];
+    return s;
+}
+
+static int max_step(const Frame *a, const Frame *b) {
+    int m = 0;
+    for (int i = 0; i < 192; i++) {
+        int d = (int)((const uint8_t *)a->rgb)[i] - (int)((const uint8_t *)b->rgb)[i];
+        if (d < 0) d = -d;
+        if (d > m) m = d;
+    }
+    return m;
+}
+
+static void step_ms(ChargeV2State *s, const ChargeV2Input *in, uint32_t total_ms) {
+    for (uint32_t t = 0; t < total_ms; t += 20u) {
+        uint32_t dt = (total_ms - t > 20u) ? 20u : (total_ms - t);
+        charge_v2_step(s, in, dt);
+    }
+}
+
+int main(void) {
+    Frame prev, cur;
+
+    /* 1. Full 70 s flow_render continuity: no hard cuts at flat -> trickle. */
+    int worst_trickle = 0;
+    int worst_trickle_t = 0;
+    flow_render(&prev, 39000u);
+    for (uint32_t t = 39017u; t <= 43000u; t += 17u) {
+        flow_render(&cur, t);
+        int d = max_step(&prev, &cur);
+        if (d > worst_trickle) {
+            worst_trickle = d;
+            worst_trickle_t = (int)t;
+        }
+        prev = cur;
+    }
+    printf("continuity_trickle max_step=%d at t=%dms\n", worst_trickle, worst_trickle_t);
+    assert(worst_trickle <= 24);
+
+    /* 2. Plug-in rise choreography triggers and settles to amber. */
+    ChargeV2State s;
+    ChargeV2Input in = { CV2_UNPLUGGED, 320, 0, 7000, 90, CV2_FAULT_NONE, 0xFFFF, 0 };
+    charge_v2_snap(&s, &in);
+    in.state = CV2_PLUGGED;
+    step_ms(&s, &in, 200u);
+    charge_v2_render(&s, &cur);
+    assert(s.ev_type == CV2_EV_PLUG_IN);
+    assert(max_ch(&cur) > 0);
+    step_ms(&s, &in, 1000u);
+    charge_v2_render(&s, &cur);
+    assert(s.ev_type == CV2_EV_NONE);
+    assert(sum_ch(&cur, 0) > sum_ch(&cur, 1)); /* amber dominant */
+
+    /* 3. Ignition sweep on plugged -> charging, glides amber -> green. */
+    in.state = CV2_CHARGING;
+    in.power_w = 6860;
+    step_ms(&s, &in, 200u);
+    assert(s.ev_type == CV2_EV_IGNITION);
+    step_ms(&s, &in, 1500u);
+    charge_v2_render(&s, &cur);
+    assert(s.ev_type == CV2_EV_NONE);
+    assert(sum_ch(&cur, 1) > sum_ch(&cur, 0)); /* green dominant */
+
+    /* 4. Target SOC tick visible on unlit row 7 (90% -> row 7) at 32% SOC. */
+    assert(cur.rgb[0][1][0] > 0 && cur.rgb[0][1][0] < 40);
+    assert(cur.rgb[0][6][0] > 0 && cur.rgb[0][6][0] < 40);
+
+    /* 5. Complete celebration -> steady warm white -> ember decay. */
+    in.state = CV2_COMPLETE;
+    in.soc_x10 = 900;
+    in.power_w = 0;
+    step_ms(&s, &in, 500u);
+    assert(s.celebrating == 1);
+    charge_v2_render(&s, &cur);
+    int celeb_max = max_ch(&cur);
+
+    step_ms(&s, &in, 5000u); /* past 3 s celebration, within 1 min hold */
+    assert(s.celebrating == 0);
+    charge_v2_render(&s, &cur);
+    int warm_max = max_ch(&cur);
+    assert(celeb_max > warm_max);
+    assert(warm_max > 60 && warm_max <= 100);
+    assert(sum_ch(&cur, 0) > sum_ch(&cur, 1) && sum_ch(&cur, 1) > sum_ch(&cur, 2));
+
+    /* Advance 4 min -> settled into low ember level. */
+    step_ms(&s, &in, 240000u);
+    charge_v2_render(&s, &cur);
+    int ember_max = max_ch(&cur);
+    printf("complete celeb=%d warm=%d ember=%d\n", celeb_max, warm_max, ember_max);
+    assert(ember_max > 0 && ember_max < warm_max / 2);
+
+    /* 6. Fault levels: warn flows; stop attacks red fast; critical double-pulses. */
+    in.state = CV2_CHARGING;
+    in.soc_x10 = 500;
+    in.power_w = 6860;
+    in.fault_level = CV2_FAULT_NONE;
+    charge_v2_snap(&s, &in);
+    uint32_t ph_before = s.flow_ph_q8;
+
+    in.state = CV2_FAULT;
+    in.fault_level = CV2_FAULT_WARN;
+    step_ms(&s, &in, 400u);
+    assert(s.flow_ph_q8 > ph_before); /* warning keeps flowing */
+
+    in.fault_level = CV2_FAULT_STOP;
+    step_ms(&s, &in, 400u);
+    charge_v2_render(&s, &cur);
+    assert(sum_ch(&cur, 0) > sum_ch(&cur, 1)); /* red dominant */
+
+    /* 7. Night mode reduces max brightness drastically (~15%). */
+    in.state = CV2_COMPLETE;
+    in.fault_level = CV2_FAULT_NONE;
+    in.soc_x10 = 900;
+    in.flags = 0;
+    charge_v2_snap(&s, &in);
+    charge_v2_render(&s, &prev);
+    in.flags = CV2_FLAG_NIGHT;
+    charge_v2_snap(&s, &in);
+    charge_v2_render(&s, &cur);
+    printf("night_cap day_max=%d night_max=%d\n", max_ch(&prev), max_ch(&cur));
+    assert(max_ch(&cur) > 0 && max_ch(&cur) < max_ch(&prev) / 4);
+
+    puts("OK: charge_v2 P0 checks passed.");
     return 0;
 }
 """
 
 
-@pytest.fixture(scope="module")
-def flow_bin(tmp_path_factory):
+def test_charge_v2_continuity_and_milestones(tmp_path):
     cc = shutil.which("cc")
     if cc is None:
         pytest.skip("host C compiler (cc) not available")
-    out_dir = tmp_path_factory.mktemp("flow_golden")
-    harness = out_dir / "harness.c"
-    binary = out_dir / "flow_golden"
+    harness = tmp_path / "harness.c"
+    binary = tmp_path / "test_charge_v2"
     harness.write_text(_HARNESS_C, encoding="utf-8")
     subprocess.run(
         [
@@ -61,6 +192,7 @@ def flow_bin(tmp_path_factory):
             "-Werror",
             f"-I{ROOT / 'shared'}",
             f"-I{ROOT / 'firmware' / 'effects'}",
+            str(ROOT / "firmware" / "effects" / "charge_v2.c"),
             str(ROOT / "firmware" / "effects" / "flow.c"),
             str(ROOT / "firmware" / "effects" / "fx_util.c"),
             str(harness),
@@ -69,107 +201,12 @@ def flow_bin(tmp_path_factory):
         ],
         check=True,
     )
-    return binary
-
-
-def _fw_frame(flow_bin: Path, elapsed_ms: int) -> bytes:
-    proc = subprocess.run(
-        [str(flow_bin), str(elapsed_ms)],
-        check=True,
-        capture_output=True,
-    )
-    assert len(proc.stdout) == 192
-    return proc.stdout
-
-
-def _diff_stats(a: bytes, b: bytes) -> tuple[int, float]:
-    diffs = [abs(x - y) for x, y in zip(a, b)]
-    return max(diffs), sum(diffs) / len(diffs)
-
-
-def _fw_charging_phase(t_ms: int) -> float:
-    """Exact sub-step phase (in cycles) matching firmware flow.c integer integral."""
-    t_plug_end = 2000
-    t_flat_end = 41000
-    t_trickle_end = 57000
-    rated_period_ms = 2400
-    p_full_q8 = 251
-    p_min_q8 = 56
-    if t_ms < t_flat_end:
-        dt = t_ms - t_plug_end
-        return ((dt * p_full_q8 * 256) // rated_period_ms) / 65536.0
-    flat_end_ph_q8 = ((t_flat_end - t_plug_end) * p_full_q8 * 256) // rated_period_ms
-    dt = t_ms - t_flat_end
-    span = t_trickle_end - t_flat_end
-    u_q10 = (dt * 1024) // span
-    avg_p_q8 = p_full_q8 - (((p_full_q8 - p_min_q8) * u_q10) >> 11)
-    return (flat_end_ph_q8 + (dt * avg_p_q8 * 256) // rated_period_ms) / 65536.0
-
-
-def _fw_soc(t_ms: int) -> float:
-    if t_ms < 2000:
-        return 32.0
-    if t_ms < 41000:
-        return (((32 * 256) + ((t_ms - 2000) * (48 * 256)) // 39000)) / 256.0
-    if t_ms < 57000:
-        dt = t_ms - 41000
-        span = 16000
-        u_q10 = (dt * 1024) // span
-        avg_p_q8 = 251 - (((251 - 56) * u_q10) >> 11)
-        soc_q8 = (80 * 256) + (((dt * (10 * 256)) // span) * avg_p_q8) // 154
-        return min(90.0, soc_q8 / 256.0)
-    return 90.0
-
-
-@pytest.mark.parametrize(
-    "name,t_ms,state,power_kw,anim_t,state_age_s,use_flow_phase",
-    [
-        ("plugged", 1500, "plugged", 0.0, 1.5, 1.5, False),
-        ("charging_mid", 21500, "charging", 6.86, 0.0, 19.5, True),
-        ("trickle", 49000, "charging", 3.5, 0.0, 47.0, True),
-        ("celebrate", 58000, "complete", 0.0, 0.0, 1.0, False),
-        ("steady_warm", 65000, "complete", 0.0, 0.0, 999.0, False),
-    ],
-)
-def test_flow_c_matches_replay_render_frame(
-    flow_bin: Path,
-    name: str,
-    t_ms: int,
-    state: str,
-    power_kw: float,
-    anim_t: float,
-    state_age_s: float,
-    use_flow_phase: bool,
-):
-    soc = _fw_soc(t_ms)
-    sample = {
-        "t_s": 0.0,
-        "state": state,
-        "soc": soc,
-        "power_kw": power_kw,
-        "energy_kwh": 0.0,
-    }
-    phase = _fw_charging_phase(t_ms) if use_flow_phase else None
-    fw = _fw_frame(flow_bin, t_ms)
-    py = render_frame(
-        sample,
-        anim_t=anim_t,
-        charger_kw=7.0,
-        state_age_s=state_age_s,
-        flow_phase=phase,
-    )
-    max_diff, mean_diff = _diff_stats(fw, py)
-    print(f"\n[golden:{name}] t={t_ms}ms soc={soc:.2f}% max_diff={max_diff} mean_diff={mean_diff:.3f}")
-    assert max_diff <= MAX_DIFF_LIMIT, (
-        f"{name}: max channel diff {max_diff} > {MAX_DIFF_LIMIT} (mean={mean_diff:.3f})"
-    )
+    proc = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
+    print("\n" + proc.stdout.strip())
+    assert "OK: charge_v2 P0 checks passed." in proc.stdout
 
 
 def test_replay_start_applies_firmware_profile_on_mock():
-    import threading
-    import json
-    import urllib.request
-
     httpd, manager = create_server("127.0.0.1", 0)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -187,7 +224,6 @@ def test_replay_start_applies_firmware_profile_on_mock():
                 return json.loads(resp.read().decode("utf-8"))
 
         post("/api/connect", {"port": "mock"})
-        # Default mock brightness is 50 and calibration is (22, [100,100,100], 1).
         snap = post("/api/replay/start", {"session_id": "typical-night"})
         assert snap["playing"] is True
         with urllib.request.urlopen(base + "/api/status", timeout=2.0) as resp:

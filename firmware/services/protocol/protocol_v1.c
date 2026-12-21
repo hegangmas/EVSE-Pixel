@@ -90,6 +90,26 @@ static void execute(unsigned n) {
         if (n != 1 || p[0] >= effect_count()) err = 2;
         else r = app_select_effect(p[0], board_ms());
         break;
+    case 0x15: {
+        if (n != 14) { err = 2; break; }
+        ChargeV2Input in = {
+            .state       = p[0],
+            .soc_x10     = get16(p + 1),
+            .power_w     = get16(p + 3),
+            .rated_w     = get16(p + 5),
+            .target_soc  = p[7],
+            .fault_level = p[8],
+            .eta_min     = get16(p + 11),
+            .flags       = p[13],
+        };
+        if (in.state > CV2_FAULT || in.soc_x10 > 1000u ||
+            in.target_soc > 100u || in.fault_level > CV2_FAULT_CRITICAL) {
+            err = 2;
+        } else {
+            r = app_charge_state(&in, board_ms());
+        }
+        break;
+    }
 #endif
     case 0x20:
         err = ota_begin(p, (uint16_t)n, board_ms());

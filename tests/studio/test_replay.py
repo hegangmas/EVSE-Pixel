@@ -243,9 +243,10 @@ def test_replay_with_mock_device(studio_url):
     assert code == 200 and snap["state"] == "fault" and snap["fault_code"]
     frame = bytes.fromhex(snap["frame_hex"])
     assert sum(frame[0::3]) > sum(frame[1::3])
-    # Device is streaming the replay frame.
+    # Device is in semantic 0x15 mode (mode 6) when supported by firmware.
+    assert snap["transport"] == "semantic"
     code, status = _req(f"{studio_url}/api/status")
-    assert code == 200 and status["streaming"]
+    assert code == 200 and status["mode"] == 6
     _req(f"{studio_url}/api/replay/stop", {})
     _req(f"{studio_url}/api/disconnect", {})
 

@@ -17,6 +17,16 @@ SPEED_PRESETS = (1, 10, 60, 360, 1000)
 DEFAULT_PLAY_SECONDS = 60.0
 TICK_INTERVAL = 0.05  # 20 fps device push; firmware stream timeout is 500 ms
 EMIT_INTERVAL = 0.1  # 10 Hz SSE snapshots
+SEMANTIC_INTERVAL = 1.0  # 1 Hz semantic 0x15 updates when firmware supports it
+
+_STATE_TO_CODE = {
+    "unplugged": 0,
+    "plugged": 1,
+    "waiting": 2,
+    "charging": 3,
+    "complete": 4,
+    "fault": 5,
+}
 
 # Device profile aligned with firmware effect #7 (case 6, Flow):
 # keep in sync with firmware/services/scheduler/app.c fx_cal[6] and app_select_effect().
@@ -380,6 +390,8 @@ class ReplayEngine:
         self._last_state: str | None = None
         self._last_frame = bytes(192)
         self._device_error: str | None = None
+        self._use_semantic = False
+        self._last_semantic_tx = 0.0
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run, name="pixel-replay", daemon=True)
@@ -448,6 +460,7 @@ class ReplayEngine:
             "fault_code": sample.get("fault_code"),
             "frame_hex": self._last_frame.hex(),
             "device_error": self._device_error,
+            "transport": "semantic" if self._use_semantic else "frame",
         }
 
     # ---- controls ----
@@ -469,8 +482,11 @@ class ReplayEngine:
             self._state_age_s = 999.0
             self._last_state = None
             self._device_error = None
+            self._use_semantic = False
+            self._last_semantic_tx = 0.0
             snap = self._snapshot_locked()
         self._apply_device_profile()
+        self._probe_semantic()
         self._push_frame()
         self._emit()
         return snap
@@ -521,6 +537,7 @@ class ReplayEngine:
             # Scrubbing into a state should not replay its entry animation.
             self._state_age_s = 999.0
             self._last_state = None
+            self._last_semantic_tx = 0.0
             snap = self._snapshot_locked()
         self._push_frame()
         self._emit()
@@ -564,20 +581,65 @@ class ReplayEngine:
         except Exception as exc:  # not connected / IO error: preview only
             self._device_error = str(exc)
 
-    def _push_frame(self):
-        """Render current position and push to device; degrade to preview."""
+    def _probe_semantic(self):
+        """Try opcode 0x15 once; fall back to FRAME streaming on old firmware."""
         with self._lock:
             if self._session is None:
                 return
             sample = interpolate(self._session, self._position_s)
+            rated_w = round(float(self._session.get("charger_kw") or 7.0) * 1000.0)
+        try:
+            self._manager.send_charge_state(
+                state=_STATE_TO_CODE.get(sample["state"], 0),
+                soc_x10=max(0, min(1000, round(float(sample["soc"]) * 10.0))),
+                power_w=max(0, min(65535, round(float(sample["power_kw"]) * 1000.0))),
+                rated_w=max(0, min(65535, rated_w)),
+                target_soc=90,
+                fault_level=2 if sample["state"] == "fault" else 0,
+            )
+            with self._lock:
+                self._use_semantic = True
+                self._last_semantic_tx = time.monotonic()
+            self._device_error = None
+        except Exception:
+            with self._lock:
+                self._use_semantic = False
+
+    def _push_frame(self):
+        """Render preview frame; push either 0x15 semantic (~1 Hz) or 0x10 FRAME."""
+        with self._lock:
+            if self._session is None:
+                return
+            sample = interpolate(self._session, self._position_s)
+            rated_kw = float(self._session.get("charger_kw") or 7.0)
             frame = render_frame(
                 sample,
                 self._anim_t,
-                charger_kw=float(self._session.get("charger_kw") or 7.0),
+                charger_kw=rated_kw,
                 state_age_s=self._state_age_s,
                 flow_phase=self._flow_phase,
             )
             self._last_frame = frame
+            use_semantic = self._use_semantic
+            last_tx = self._last_semantic_tx
+        now = time.monotonic()
+        if use_semantic:
+            if now - last_tx >= SEMANTIC_INTERVAL:
+                try:
+                    self._manager.send_charge_state(
+                        state=_STATE_TO_CODE.get(sample["state"], 0),
+                        soc_x10=max(0, min(1000, round(float(sample["soc"]) * 10.0))),
+                        power_w=max(0, min(65535, round(float(sample["power_kw"]) * 1000.0))),
+                        rated_w=max(0, min(65535, round(rated_kw * 1000.0))),
+                        target_soc=90,
+                        fault_level=2 if sample["state"] == "fault" else 0,
+                    )
+                    with self._lock:
+                        self._last_semantic_tx = now
+                    self._device_error = None
+                except Exception as exc:
+                    self._device_error = str(exc)
+            return
         try:
             self._manager.send_frame(frame, keep_alive=True)
             self._device_error = None
