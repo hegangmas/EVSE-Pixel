@@ -1,0 +1,103 @@
+# 统一环境守护进程（host/ambient）
+
+板子插在 Mac 上时作为桌面环境灯：多个状态源产生信号，仲裁器按优先级
+选一，渲染器以 20 fps 推帧，状态切换约 400 ms 交叉淡化。与充电显示
+共用同一套语义语言（颜色=状态、节奏=紧迫度、柱高=进度）。
+
+## 运行
+
+```sh
+python3 -m host.ambient                 # 连板运行，断连自动重连，Ctrl+C 退出
+python3 -m host.ambient --mock          # 离线渲染冒烟（默认 2 秒）
+python3 -m host.ambient set thinking    # 写 agent 状态（wrapper/hook 用）
+python3 -m host.ambient set building --progress 0.5
+python3 -m host.ambient set done
+```
+
+## 架构
+
+```
+StateSource.poll(now) -> Signal | None      低频轮询（默认 0.5 s）
+        |
+Arbiter.decide(signals, now)                优先级 + ttl 过期
+        |
+CrossFader                                  状态切换 400 ms 交叉淡化
+        |
+ClockSource.modulate(frame)                 昼夜全局调制（夜间 ~15% 上限+暖移）
+        |
+send(frame)                                 串口 0x10 推帧 / Mock 计数
+```
+
+- `Signal(kind, state, priority, progress, ttl, timestamp, payload)`：
+  priority 缺省由 state 推导；ttl 到期信号自动失效。
+- 优先级：`error(100) > waiting_input(90) > done(80, 限时 3 s) >
+  thinking/building(60) > system(20) > idle(10)`。
+- 渲染器注册表：`register_renderer(state, fn)`，fn 为纯函数
+  `(t_in_state, progress, payload) -> 192 字节帧`，可金帧测试。
+
+## 内置状态源
+
+| 源 | 说明 |
+|---|---|
+| `AgentStateFileSource` | 读 `~/.evse-pixel/agent-state.json`；缺失/损坏/未知状态/超过 30 s 未更新一律降级 idle，不崩溃 |
+| `SystemSource` | 复用 `host.mac_status` 的 CPU/内存/温度采样与三柱渲染，作为 ambient 底噪；非 macOS 或采样失败时静默 |
+| `ClockSource` | 昼夜调制而非独立画面：22:00–07:00 夜间上限约 15% 并暖移，两端 30 分钟渐变（与 v2 夜间语义一致） |
+
+六个 agent 状态：idle 余烬微光、thinking 薄荷绿上行流动（2.4 s 周期）、
+waiting_input 琥珀边框脉冲、done 暖白庆祝后稳态（上限 0.36）、
+error 红色双闪、building 蓝柱高度=进度。
+
+## 状态文件格式
+
+```json
+{"state": "thinking", "progress": 0.0, "updated_at": 1766448000.0}
+```
+
+`state` ∈ idle/thinking/waiting_input/done/error/building；
+`progress` 0..1（building 用）；`updated_at` 为 Unix 秒。
+写入应原子化（先写临时文件再 rename），`set` 子命令已如此实现。
+长任务需周期性刷新 `updated_at`（建议每 10 s），否则 30 s 后降级 idle。
+
+## Wrapper 示例：make check
+
+```sh
+#!/bin/sh
+# tools/check-with-light.sh —— 构建状态上灯
+python3 -m host.ambient set building --progress 0.1
+if make check; then
+  python3 -m host.ambient set done
+else
+  python3 -m host.ambient set error
+  exit 1
+fi
+```
+
+AI agent 的 hook 同理：开始思考写 `thinking`，等用户输入写
+`waiting_input`，完成写 `done`，失败写 `error`。
+
+## 加新状态源
+
+1. 实现 `poll(now) -> Signal | None`（低频、无阻塞、异常自理；
+   守护循环也会兜底捕获异常，坏源不拖垮整机）。
+2. 若是新画面状态，用 `register_renderer` 注册纯函数渲染器，
+   并在 `PRIORITY` 里给它定级（或在 Signal 里显式传 priority）。
+3. 把源加入 `AmbientDaemon(sources=[...])`；会议/日历/音乐等
+   后续源都按此接入，仲裁与淡化无需改动。
+4. 补测试：仲裁顺序、ttl、降级路径、帧互异性。
+
+## 打字热力图（--typing，默认关）
+
+```sh
+python3 -m host.ambient --typing
+```
+
+打字越快，Matrix 雨越密越快、雨头越亮；停打后约数秒衰减回系统
+三柱底噪。优先级 `typing(40)`：盖过 system(20)，agent
+thinking/building(60) 时让位。
+
+隐私设计：只测节奏，不记内容。采样用 CoreGraphics 的
+`CGEventSourceSecondsSinceLastEventType`，只读"距上次按键多少秒"
+这一个时间间隔——不装事件监听、不读键码、不知道按了什么键。
+热度模型：每次检测到按键热度 +0.08，指数衰减时间常数 6 秒，
+封顶 1.0（约等于持续 125 键/分钟）。默认关闭，显式加
+`--typing` 才开启；非 macOS 自动静默忽略。

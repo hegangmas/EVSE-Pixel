@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""CLI: python3 -m host.ambient [--mock] [--state-file PATH] [--seconds N]
+        python3 -m host.ambient set <state> [--progress N] [--state-file PATH]
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from host.ambient import AmbientDaemon  # noqa: E402
+from host.ambient.render import STATES  # noqa: E402
+from host.ambient.sources import (  # noqa: E402
+    DEFAULT_STATE_FILE, AgentStateFileSource, SystemSource, write_agent_state)
+
+
+def _run_daemon(args) -> int:
+    sources = [AgentStateFileSource(args.state_file)]
+    if args.typing:
+        from host.ambient.typing import TypingSource
+        typing = TypingSource()
+        if typing.available:
+            sources.append(typing)
+        else:
+            print("typing source unavailable on this platform; ignored")
+    if not args.no_system:
+        sources.append(SystemSource())
+    if args.mock:
+        count = [0]
+
+        def send(frame):
+            assert len(frame) == 192
+            count[0] += 1
+
+        daemon = AmbientDaemon(sources=sources, send=send)
+        frames = daemon.run(seconds=args.seconds or 2.0)
+        print(f"mock: {frames} frames rendered")
+        return 0
+
+    from host.lib.serial_v1 import connection, find_port
+    t0 = time.monotonic()
+    while True:
+        if args.seconds > 0 and time.monotonic() - t0 >= args.seconds:
+            return 0
+        try:
+            port = find_port(args.port)
+            print(f"ambient daemon -> {port} (Ctrl+C to stop)", flush=True)
+            with connection(port) as dev:
+                dev.request(0x13, bytes([22, 72, 72, 78, 1]))
+                dev.request(0x11, bytes([max(0, min(100, args.brightness))]))
+                daemon = AmbientDaemon(
+                    sources=sources,
+                    send=lambda f: dev.request(0x10, f))
+                remaining = 0.0
+                if args.seconds > 0:
+                    remaining = max(0.1, args.seconds - (time.monotonic() - t0))
+                daemon.run(seconds=remaining)
+            if args.seconds > 0:
+                return 0
+        except KeyboardInterrupt:
+            print("\nStopped.")
+            return 0
+        except Exception as exc:  # board unplugged: wait and reconnect
+            msg = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            print(f"\rWaiting for EVSE-Pixel ({msg})...   ", end="", flush=True)
+            time.sleep(0.8)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="host.ambient", description=__doc__)
+    sub = p.add_subparsers(dest="cmd")
+    p.add_argument("--mock", action="store_true", help="offline render, no serial")
+    p.add_argument("--port", help="explicit serial port")
+    p.add_argument("--brightness", type=int, default=80)
+    p.add_argument("--seconds", type=float, default=0.0,
+                   help="run N seconds then exit (mock default 2)")
+    p.add_argument("--typing", action="store_true",
+                   help="typing heatmap source (opt-in; rhythm only, "
+                        "never key content)")
+    p.add_argument("--no-system", action="store_true",
+                   help="disable CPU/mem/thermal backdrop source")
+    p.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
+    s = sub.add_parser("set", help="write agent state file (for wrappers/hooks)")
+    s.add_argument("state", choices=sorted(STATES))
+    s.add_argument("--progress", type=float, default=0.0)
+    s.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
+    args = p.parse_args(argv)
+    if args.cmd == "set":
+        write_agent_state(args.state_file, args.state, args.progress)
+        print(f"{args.state} -> {args.state_file}")
+        return 0
+    return _run_daemon(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
