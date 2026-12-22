@@ -5,6 +5,7 @@
 #ifdef PIXEL_MULTI_EFFECT
 #include "board.h"
 #include "rotate.h"
+#include "temporal.h"
 #endif
 #include <string.h>
 
@@ -46,6 +47,7 @@ static struct {
     ChargeV2Input charge_input;
     uint32_t charge_last_rx;
     uint32_t charge_last_step;
+    TemporalState temporal;
     uint8_t rotation;
     bool rot_armed;
     uint32_t rot_arm_at;
@@ -67,6 +69,7 @@ Result app_select_effect(uint8_t id, uint32_t now) {
     if (app.scan == 1) return BUSY;
     if (app.failed) return FAULT;
     effect_select(id);
+    temporal_reset(&app.temporal);
     app.cal = id < (sizeof fx_cal / sizeof fx_cal[0]) ? fx_cal[id] : fx_cal[0];
     app.mode = PLUG;
     app.brightness = 100;
@@ -84,6 +87,7 @@ Result app_charge_state(const ChargeV2Input *in, uint32_t now) {
         app.cal = fx_cal[6];
         app.brightness = 100;
         app.start = now;
+        temporal_reset(&app.temporal);
         charge_v2_init(&app.charge_state);
         app.charge_last_step = now;
         app.mode = CHARGE_SEMANTIC;
@@ -276,6 +280,14 @@ static void schedule(uint32_t now) {
 #endif
         else app.io.render(&f,app.mode,app.progress,now-app.start);
     }
+#ifdef PIXEL_MULTI_EFFECT
+    /* Temporal smoothing for demo effects only, in logical coordinates.
+       STREAM/CHARGE_SEMANTIC bypass it (see temporal.h). */
+    if (app.mode==PLUG && app.brightness)
+        temporal_apply(&app.temporal, &f, effect_selected());
+    else
+        temporal_reset(&app.temporal);
+#endif
     uint8_t *out=app.pwm[app.next];
 #ifdef PIXEL_MULTI_EFFECT
     /* Rotate before post-processing so per-LED rgb3 calibration below is

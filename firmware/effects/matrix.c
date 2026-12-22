@@ -1,5 +1,7 @@
 #include "matrix.h"
 
+/* Not supersampled: streams already render with sub-pixel head/tail
+   envelopes, so 2x2 field supersampling would only blur the rain heads. */
 typedef struct {
     uint16_t speed_q8;  /* pixels per second in Q8 */
     uint16_t tail_q8;   /* trail length in Q8 */
@@ -64,16 +66,27 @@ static void render_stream(Frame *dst, uint8_t x, const DropStream *s, uint32_t e
         uint32_t r = 0u, g = 0u, b = 0u;
 
         if (dist > -256 && dist < 0) {
-            /* Sub-pixel leading edge: crisp bright pure-white tip. */
+            /* Sub-pixel leading edge: cold white-green tip. Pure white
+               blows out through the frosted shell; green penetrates best,
+               so the head leans green with red/blue held back. */
             uint32_t e = (uint32_t)(dist + 256); /* 1..255 */
             uint32_t env = (e * e) >> 8;
-            r = (255u * env) >> 8;
+            r = (165u * env) >> 8;
             g = (255u * env) >> 8;
-            b = (255u * env) >> 8;
+            b = (195u * env) >> 8;
         } else if (dist >= 0 && dist < (int32_t)s->tail_q8) {
             /* Longer emerald tail with gentle flowing shimmer. */
-            uint32_t u = 256u - ((uint32_t)dist * 256u) / s->tail_q8;
-            uint32_t tail = (u * u) >> 8;
+            /* Exponential tail decay exp(-3*dist/tail) via 17-entry LUT:
+               bright shoulder near the head, long faint fade, no hard end
+               (quadratic decay cut off visibly at the tail tip). */
+            static const uint16_t exp_lut[17] = {
+                256, 212, 176, 146, 121, 100, 83, 69, 57,
+                47, 39, 32, 27, 22, 18, 15, 13
+            };
+            uint32_t pos16 = ((uint32_t)dist * 16u * 256u) / s->tail_q8;
+            uint32_t li = pos16 >> 8;
+            uint32_t tail = exp_lut[li] -
+                (((exp_lut[li] - exp_lut[li + 1u]) * (pos16 & 255u)) >> 8);
             uint32_t shim = shimmer(x, y, elapsed_ms);
 
             /* Crisp cold-white head fading cleanly into saturated emerald green. */
@@ -83,10 +96,10 @@ static void render_stream(Frame *dst, uint8_t x, const DropStream *s, uint32_t e
                 head_mix = (k * k) >> 8;
             }
 
-            r = (255u * head_mix) >> 8;
+            r = (165u * head_mix) >> 8;
             g = (255u * tail) >> 8;
             if (g < head_mix) g = head_mix;
-            b = ((245u * head_mix) >> 8) + ((18u * tail) >> 8);
+            b = ((195u * head_mix) >> 8) + ((18u * tail) >> 8);
 
             r = (r * shim) >> 8;
             g = (g * shim) >> 8;
@@ -117,5 +130,22 @@ void matrix_render(Frame *dst, uint32_t elapsed_ms) {
     }
     for (uint8_t x = 0; x < 8u; ++x) {
         render_stream(dst, x, &primary_streams[x], elapsed_ms);
+    }
+    /* Lateral micro-diffusion: each column bleeds ~5% into its neighbours,
+       pre-compensating the frosted shell so tails read as glowing columns
+       instead of isolated 1px lines. */
+    {
+        Frame src = *dst;
+        for (uint8_t y = 0; y < 8u; ++y) {
+            for (uint8_t x = 0; x < 8u; ++x) {
+                for (uint8_t c = 0; c < 3u; ++c) {
+                    uint32_t halo = 0;
+                    if (x > 0u) halo += src.rgb[y][x - 1u][c];
+                    if (x < 7u) halo += src.rgb[y][x + 1u][c];
+                    dst->rgb[y][x][c] = sat_add(dst->rgb[y][x][c],
+                                                (halo * 13u) >> 8);
+                }
+            }
+        }
     }
 }

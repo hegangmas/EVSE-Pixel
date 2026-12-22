@@ -17,41 +17,41 @@ static uint32_t isqrt_u32(uint32_t x) {
     return r;
 }
 
-/* Cinematic 4-stop looping palette: deep indigo -> cyan -> magenta -> warm gold. */
-static const uint8_t stops[4][3] = {
-    {  18,  10,  96 }, /* deep indigo */
-    {   0, 200, 220 }, /* electric cyan */
-    { 230,  20, 155 }, /* neon magenta */
-    { 255, 160,  20 }, /* warm gold */
-};
-
+/* Cosine palette (Inigo Quilez form): a + b*cos(2pi*(c*t + d)) with
+   a=0.46, b=0.54, c=1, d=(0.00, 0.33, 0.67) in Q8. Unlike the old 4-stop
+   hard cycle it never passes through muddy brown/grey midpoints: every
+   hue stays saturated, which survives the frosted diffuser far better.
+   cos is evaluated through fx_wave_i8 (true cosine, phase 256 = 2pi). */
 static void palette_rgb(uint8_t idx, uint8_t rgb[3]) {
-    unsigned s = idx >> 6;          /* 0..3 */
-    unsigned f = (idx & 63u) << 2;  /* 0..252 */
-    const uint8_t *a = stops[s];
-    const uint8_t *b = stops[(s + 1u) & 3u];
+    static const uint8_t d_off[3] = { 0u, 85u, 171u }; /* d * 256 */
     for (unsigned c = 0; c < 3u; ++c) {
-        rgb[c] = (uint8_t)((int32_t)a[c] + ((((int32_t)b[c] - (int32_t)a[c]) * (int32_t)f) >> 8));
+        int32_t cos_q7 = -fx_wave_i8((uint32_t)idx + d_off[c]); /* cos*127 */
+        int32_t v = 117 + ((138 * cos_q7) / 127);               /* a,b in Q8 */
+        rgb[c] = fx_clamp_u8(v);
     }
 }
 
-void plasma_render(Frame *dst, uint32_t elapsed_ms) {
+/* Field sample at sub-pixel position (xq, yq in Q8 pixel coordinates).
+   Rendered 2x2 supersampled (offsets +-0.25 px) to soften band edges. */
+static void plasma_sample(int32_t xq, int32_t yq, uint32_t elapsed_ms,
+                          uint8_t rgb_out[3]) {
     uint32_t t = elapsed_ms / 20u;
     int32_t cx = (fx_wave_i8(t / 2u) * 18) / 128;
     int32_t cy = (fx_wave_i8((t * 3u) / 5u + 70u) * 18) / 128;
-    for (int y = 0; y < 8; ++y) {
-        int32_t dy = (y * 8 - 28) - cy;
-        for (int x = 0; x < 8; ++x) {
-            int32_t dx = (x * 8 - 28) - cx;
+    {
+        int32_t dy = (((yq * 8) >> 8) - 28) - cy;
+        {
+            int32_t dx = (((xq * 8) >> 8) - 28) - cx;
             uint32_t dist = isqrt_u32((uint32_t)(dx * dx + dy * dy));
 
             int32_t v = 0;
-            v += fx_wave_i8((uint32_t)(x * 24) + t);
-            v += fx_wave_i8((uint32_t)(y * 22) - (t * 5u) / 4u + 40u);
-            v += fx_wave_i8((uint32_t)((x + y) * 17) + (t * 3u) / 2u);
+            v += fx_wave_i8((uint32_t)((xq * 24) >> 8) + t);
+            v += fx_wave_i8((uint32_t)((yq * 22) >> 8) - (t * 5u) / 4u + 40u);
+            v += fx_wave_i8((uint32_t)(((xq + yq) * 17) >> 8) + (t * 3u) / 2u);
             v += fx_wave_i8(dist * 7u - t * 2u);
 
-            uint8_t p_idx = (uint8_t)((v / 4) + (int32_t)(t / 3u) + 128);
+            /* Hue rotation at half the old rate: slow jewel drift, no cycling. */
+            uint8_t p_idx = (uint8_t)((v / 4) + (int32_t)(t / 6u) + 128);
             uint8_t rgb[3];
             palette_rgb(p_idx, rgb);
 
@@ -60,9 +60,27 @@ void plasma_render(Frame *dst, uint32_t elapsed_ms) {
             int32_t l_raw = 95 + (crest * 130) / 128;
             uint32_t lum = l_raw < 12 ? 12u : (uint32_t)l_raw;
 
-            dst->rgb[y][x][0] = fx_clamp_u8((int32_t)((rgb[0] * lum) >> 8));
-            dst->rgb[y][x][1] = fx_clamp_u8((int32_t)((rgb[1] * lum) >> 8));
-            dst->rgb[y][x][2] = fx_clamp_u8((int32_t)((rgb[2] * lum) >> 8));
+            rgb_out[0] = fx_clamp_u8((int32_t)((rgb[0] * lum) >> 8));
+            rgb_out[1] = fx_clamp_u8((int32_t)((rgb[1] * lum) >> 8));
+            rgb_out[2] = fx_clamp_u8((int32_t)((rgb[2] * lum) >> 8));
+        }
+    }
+}
+
+void plasma_render(Frame *dst, uint32_t elapsed_ms) {
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            uint32_t acc[3] = {0, 0, 0};
+            for (int sy = -1; sy <= 1; sy += 2) {
+                for (int sx = -1; sx <= 1; sx += 2) {
+                    uint8_t rgb[3];
+                    plasma_sample(x * 256 + sx * 64, y * 256 + sy * 64,
+                                  elapsed_ms, rgb);
+                    for (int c = 0; c < 3; ++c) acc[c] += rgb[c];
+                }
+            }
+            for (int c = 0; c < 3; ++c)
+                dst->rgb[y][x][c] = (uint8_t)((acc[c] + 2u) >> 2);
         }
     }
 }
