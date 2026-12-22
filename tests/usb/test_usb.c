@@ -125,7 +125,7 @@ static void test_sizes(const uint16_t *sizes, size_t n_sizes) {
         for (uint16_t k = 0; k < sz; ++k) tx[k] = (uint8_t)(k + sz);
         uint16_t off = 0;
         while (off < sz) {
-            uint16_t chunk = (uint16_t)(sz - off > 64u ? 64u : sz - off);
+            uint16_t chunk = (uint16_t)((sz - off) > 64 ? 64 : (sz - off));
             on_ep1_out_data(&tx[off], chunk);
             off = (uint16_t)(off + chunk);
         }

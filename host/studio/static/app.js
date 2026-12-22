@@ -511,6 +511,19 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll("#rotation-grid button").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const rotation = Number(btn.dataset.rotation);
+      try {
+        const snap = await api("/api/rotation", { rotation });
+        applySnapshot(snap);
+        setMessage(`显示方向已旋转到 ${rotation * 90}°。`);
+      } catch (err) {
+        setMessage(`旋转失败（旧固件不支持 0x16）：${err.message}`, true);
+      }
+    });
+  });
+
   let brightTimer = null;
   $("slider-brightness").addEventListener("input", (e) => {
     const val = Number(e.target.value);

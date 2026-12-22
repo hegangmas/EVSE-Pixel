@@ -155,6 +155,7 @@ void charge_v2_snap(ChargeV2State *s, const ChargeV2Input *in) {
     memset(s, 0, sizeof *s);
     s->state = in->state;
     s->fault_level = in->fault_level;
+    s->fault_code = in->fault_code;
     s->target_soc = in->target_soc;
     s->flags = in->flags;
     s->eta_min = in->eta_min;
@@ -219,6 +220,7 @@ void charge_v2_step(ChargeV2State *s, const ChargeV2Input *in, uint32_t dt_ms) {
 
     s->state = in->state;
     s->fault_level = in->fault_level;
+    s->fault_code = in->fault_code;
     s->target_soc = in->target_soc;
     s->flags = in->flags;
     s->eta_min = in->eta_min;

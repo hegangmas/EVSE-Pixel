@@ -99,6 +99,7 @@ static void execute(unsigned n) {
             .rated_w     = get16(p + 5),
             .target_soc  = p[7],
             .fault_level = p[8],
+            .fault_code  = get16(p + 9),
             .eta_min     = get16(p + 11),
             .flags       = p[13],
         };

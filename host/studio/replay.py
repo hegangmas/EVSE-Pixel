@@ -18,6 +18,16 @@ DEFAULT_PLAY_SECONDS = 60.0
 TICK_INTERVAL = 0.05  # 20 fps device push; firmware stream timeout is 500 ms
 EMIT_INTERVAL = 0.1  # 10 Hz SSE snapshots
 SEMANTIC_INTERVAL = 1.0  # 1 Hz semantic 0x15 updates when firmware supports it
+KEEPALIVE_INTERVAL = 2.0  # paused/finished semantic refresh; firmware stale at 10 s
+FLAG_NIGHT = 1 << 0
+# Stable numeric fault codes for the u16 protocol field. Session samples keep
+# the human-readable string; unknown strings map to 1 (generic fault).
+FAULT_CODE_MAP = {
+    "E_CONNECTOR_TEMP": 0x0101,
+    "E_OVERCURRENT": 0x0102,
+    "E_GROUND": 0x0103,
+    "E_COMM": 0x0104,
+}
 
 _STATE_TO_CODE = {
     "unplugged": 0,
@@ -110,6 +120,7 @@ def generate_session(
     fault_after_charge_s: float | None = None,
     fault_code: str = "E_CONNECTOR_TEMP",
     sample_dt_s: float = 30.0,
+    night: bool = False,
 ) -> dict:
     """Parameterised synthetic charging curve (doc section 6)."""
     if not 0 <= start_soc < target_soc <= 100:
@@ -202,6 +213,8 @@ def generate_session(
         "source": "synthetic",
         "battery_kwh": battery_kwh,
         "charger_kw": charger_kw,
+        "target_soc": target_soc,
+        "night": bool(night),
         "samples": samples,
         "events": events,
     })
@@ -211,7 +224,7 @@ def preset_sessions() -> list[dict]:
     """The three phase-1 preset sessions from doc section 6."""
     return [
         dict(
-            generate_session("典型一晚 · 7kW 家充"),
+            generate_session("典型一晚 · 7kW 家充", night=True),
             id="typical-night",
         ),
         dict(
@@ -220,6 +233,7 @@ def preset_sessions() -> list[dict]:
                 start_soc=41.0,
                 target_soc=85.0,
                 wait_s=3 * 3600.0,
+                night=True,
             ),
             id="valley-wait",
         ),
@@ -242,6 +256,8 @@ def session_metadata(session: dict) -> dict:
         "source": session.get("source", "synthetic"),
         "battery_kwh": session.get("battery_kwh"),
         "charger_kw": session.get("charger_kw"),
+        "target_soc": session.get("target_soc"),
+        "night": bool(session.get("night", False)),
         "duration_s": session_duration(session),
         "start_soc": samples[0]["soc"],
         "end_soc": samples[-1]["soc"],
@@ -271,6 +287,43 @@ def session_detail(session: dict, max_points: int = 400) -> dict:
     return detail
 
 
+def semantic_payload(session: dict, sample: dict, position_s: float) -> dict:
+    """Build 0x15 CHARGE_STATE kwargs from a session sample.
+
+    target_soc comes from the session (0 = unknown), fault_code is the
+    stable numeric mapping of the sample string, eta_min estimates minutes
+    to charge start (waiting) or charge complete (charging) from session
+    events, and the night flag mirrors the session night marker.
+    """
+    state = sample["state"]
+    eta_min = 0xFFFF
+    events = {e["type"]: float(e["t_s"]) for e in session.get("events", [])}
+    if state == "waiting" and "charge_start" in events:
+        eta_min = max(0, round((events["charge_start"] - position_s) / 60.0))
+    elif state == "charging" and "charge_complete" in events:
+        eta_min = max(0, round((events["charge_complete"] - position_s) / 60.0))
+    elif state == "complete":
+        eta_min = 0
+    fault_level = 0
+    fault_code = 0
+    if state == "fault":
+        fault_level = 2
+        fault_code = FAULT_CODE_MAP.get(str(sample.get("fault_code") or ""), 1)
+    target = session.get("target_soc")
+    return {
+        "state": _STATE_TO_CODE.get(state, 0),
+        "soc_x10": max(0, min(1000, round(float(sample["soc"]) * 10.0))),
+        "power_w": max(0, min(65535, round(float(sample["power_kw"]) * 1000.0))),
+        "rated_w": max(0, min(65535,
+                              round(float(session.get("charger_kw") or 7.0) * 1000.0))),
+        "target_soc": int(target) if target is not None else 0,
+        "fault_level": fault_level,
+        "fault_code": fault_code,
+        "eta_min": min(0xFFFF, eta_min),
+        "flags": FLAG_NIGHT if session.get("night") else 0,
+    }
+
+
 # --------------------------------------------------------------------------
 # Frame rendering (pure function)
 # --------------------------------------------------------------------------
@@ -292,7 +345,8 @@ def _mix(a, b, frac):
 
 def render_frame(sample: dict, anim_t: float, charger_kw: float = 7.0,
                  state_age_s: float = 999.0,
-                 flow_phase: float | None = None) -> bytes:
+                 flow_phase: float | None = None,
+                 target_soc: float = 0.0) -> bytes:
     """Render one 8x8 RGB frame (192 bytes, y/x/RGB) for an interpolated sample.
 
     Semantics (doc section 4): SOC = column fill height with sub-row
@@ -311,13 +365,23 @@ def render_frame(sample: dict, anim_t: float, charger_kw: float = 7.0,
     # Celebration: first ~3 s of complete, a bright surge sweeps the column.
     celebrating = state == "complete" and state_age_s < 3.0
 
+    top_row = int(fill_rows - 1e-9) if fill_rows > 0 else -1
+    target_row = -1
+    if 0 < target_soc <= 100:
+        target_row = min(7, int(target_soc * 8 - 1) // 100)
     for row_from_bottom in range(8):
         coverage = max(0.0, min(1.0, fill_rows - row_from_bottom))
         if celebrating:
             coverage = 1.0
-        if coverage <= 0.0:
-            continue
         y = 7 - row_from_bottom
+        if coverage <= 0.0:
+            # Dim target-SOC tick on the unlit target row (charge_v2 parity).
+            if row_from_bottom == target_row and state != "complete":
+                for x in (1, 6):
+                    idx = (y * 8 + x) * 3
+                    frame[idx:idx + 3] = bytes((26, 26, 26))
+            continue
+        shoulder = 90.0 / 256.0
 
         if state == "charging":
             frac = min(1.0, power / charger_kw) if charger_kw > 0 else 0.0
@@ -325,11 +389,16 @@ def render_frame(sample: dict, anim_t: float, charger_kw: float = 7.0,
             # Prefer integrated flow_phase from the engine so power taper slows
             # the wave down smoothly instead of reversing/accelerating it.
             cycles = (anim_t * (frac / 2.4)) if flow_phase is None else flow_phase
-            wave = 0.72 + 0.28 * math.sin(
+            # Power-coupled wave amplitude (charge_v2 dual channel):
+            # amp 24..72/256 and centre 1-amp as power goes 0 -> rated.
+            amp = (24.0 + 48.0 * frac) / 256.0
+            wave = (1.0 - amp) + amp * math.sin(
                 2.0 * math.pi * (row_from_bottom / 8.0 - cycles))
             base = (26.0, 205.0, 88.0)
             crest = (150.0, 255.0, 196.0)
-            colour = _mix(base, crest, max(0.0, (wave - 0.86) / 0.14))
+            colour = _mix(base, crest,
+                          max(0.0, (wave - 220.0 / 256.0) / (36.0 / 256.0)))
+            shoulder = min(140.0, 54.0 + 36.0 * frac + 24.0 * wave) / 256.0
             if soc > 80.0:  # trickle: fade in 25% warm shift across 80..85% SOC
                 tint = min(1.0, (soc - 80.0) / 5.0) * 0.25
                 colour = _mix(colour, (240.0, 170.0, 60.0), tint)
@@ -356,8 +425,10 @@ def render_frame(sample: dict, anim_t: float, charger_kw: float = 7.0,
             colour = (0.0, 0.0, 0.0)
             level = 0.0
 
+        if row_from_bottom == top_row and not celebrating and state != "complete":
+            level = level + (1.0 - level) * (28.0 / 256.0)  # meniscus lift
         for x in range(8):
-            gain = _COLUMN_GAIN[x]
+            gain = shoulder if x in (1, 6) else _COLUMN_GAIN[x]
             if gain <= 0.0:
                 continue
             idx = (y * 8 + x) * 3
@@ -392,6 +463,8 @@ class ReplayEngine:
         self._device_error: str | None = None
         self._use_semantic = False
         self._last_semantic_tx = 0.0
+        self._aligned = False  # brightness/calibration/semantic probed on device
+        self._active = False   # started and not stopped (keep-alive applies)
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run, name="pixel-replay", daemon=True)
@@ -484,9 +557,10 @@ class ReplayEngine:
             self._device_error = None
             self._use_semantic = False
             self._last_semantic_tx = 0.0
+            self._aligned = False
+            self._active = True
             snap = self._snapshot_locked()
-        self._apply_device_profile()
-        self._probe_semantic()
+        self._ensure_aligned()
         self._push_frame()
         self._emit()
         return snap
@@ -515,6 +589,8 @@ class ReplayEngine:
 
     def stop(self) -> dict:
         with self._lock:
+            self._active = False
+            self._aligned = False
             self._playing = False
             self._finished = False
             self._position_s = 0.0
@@ -578,8 +654,39 @@ class ReplayEngine:
             self._manager.set_brightness(REPLAY_BRIGHTNESS)
             self._manager.calibrate(gamma10, list(gain), deghost)
             self._device_error = None
+            return True
         except Exception as exc:  # not connected / IO error: preview only
             self._device_error = str(exc)
+            return False
+
+    def _ensure_aligned(self) -> bool:
+        """Align brightness/calibration and probe 0x15 if not done yet.
+
+        Called before every push so a board connected mid-replay (or after
+        a disconnect/reconnect) gets aligned on the next frame instead of
+        running with Studio defaults. A failed probe means old firmware:
+        frame streaming still counts as aligned.
+        """
+        with self._lock:
+            if self._aligned:
+                return True
+        if not self._apply_device_profile():
+            return False
+        self._probe_semantic()
+        with self._lock:
+            self._aligned = True
+        return True
+
+    def _device_connected(self) -> bool:
+        try:
+            return self._manager.get_snapshot().get("state") != "disconnected"
+        except Exception:
+            return True
+
+    def _mark_disconnected(self, exc: Exception):
+        with self._lock:
+            self._aligned = False
+        self._device_error = str(exc)
 
     def _probe_semantic(self):
         """Try opcode 0x15 once; fall back to FRAME streaming on old firmware."""
@@ -587,16 +694,9 @@ class ReplayEngine:
             if self._session is None:
                 return
             sample = interpolate(self._session, self._position_s)
-            rated_w = round(float(self._session.get("charger_kw") or 7.0) * 1000.0)
+            payload = semantic_payload(self._session, sample, self._position_s)
         try:
-            self._manager.send_charge_state(
-                state=_STATE_TO_CODE.get(sample["state"], 0),
-                soc_x10=max(0, min(1000, round(float(sample["soc"]) * 10.0))),
-                power_w=max(0, min(65535, round(float(sample["power_kw"]) * 1000.0))),
-                rated_w=max(0, min(65535, rated_w)),
-                target_soc=90,
-                fault_level=2 if sample["state"] == "fault" else 0,
-            )
+            self._manager.send_charge_state(**payload)
             with self._lock:
                 self._use_semantic = True
                 self._last_semantic_tx = time.monotonic()
@@ -605,8 +705,24 @@ class ReplayEngine:
             with self._lock:
                 self._use_semantic = False
 
-    def _push_frame(self):
+    def _send_semantic(self, sample) -> bool:
+        with self._lock:
+            if self._session is None:
+                return False
+            payload = semantic_payload(self._session, sample, self._position_s)
+        try:
+            self._manager.send_charge_state(**payload)
+        except Exception as exc:
+            self._mark_disconnected(exc)
+            return False
+        with self._lock:
+            self._last_semantic_tx = time.monotonic()
+        self._device_error = None
+        return True
+
+    def _push_frame(self, force_semantic: bool = False):
         """Render preview frame; push either 0x15 semantic (~1 Hz) or 0x10 FRAME."""
+        self._ensure_aligned()
         with self._lock:
             if self._session is None:
                 return
@@ -618,33 +734,21 @@ class ReplayEngine:
                 charger_kw=rated_kw,
                 state_age_s=self._state_age_s,
                 flow_phase=self._flow_phase,
+                target_soc=float(self._session.get("target_soc") or 0.0),
             )
             self._last_frame = frame
             use_semantic = self._use_semantic
             last_tx = self._last_semantic_tx
         now = time.monotonic()
         if use_semantic:
-            if now - last_tx >= SEMANTIC_INTERVAL:
-                try:
-                    self._manager.send_charge_state(
-                        state=_STATE_TO_CODE.get(sample["state"], 0),
-                        soc_x10=max(0, min(1000, round(float(sample["soc"]) * 10.0))),
-                        power_w=max(0, min(65535, round(float(sample["power_kw"]) * 1000.0))),
-                        rated_w=max(0, min(65535, round(rated_kw * 1000.0))),
-                        target_soc=90,
-                        fault_level=2 if sample["state"] == "fault" else 0,
-                    )
-                    with self._lock:
-                        self._last_semantic_tx = now
-                    self._device_error = None
-                except Exception as exc:
-                    self._device_error = str(exc)
+            if force_semantic or now - last_tx >= SEMANTIC_INTERVAL:
+                self._send_semantic(sample)
             return
         try:
             self._manager.send_frame(frame, keep_alive=True)
             self._device_error = None
         except Exception as exc:  # not connected / IO error: preview only
-            self._device_error = str(exc)
+            self._mark_disconnected(exc)
 
     def _run(self):
         last_tick = time.monotonic()
@@ -696,3 +800,15 @@ class ReplayEngine:
                 if now - last_emit >= EMIT_INTERVAL or not self._playing:
                     last_emit = now
                     self._emit()
+            else:
+                # Paused/finished: refresh semantics every 2 s so the board
+                # does not fall into the 10 s stale dim. _push_frame first
+                # re-aligns if a board connected while paused; when no
+                # device is connected the send fails quietly (preview only)
+                # and alignment retries on the next keep-alive tick.
+                with self._lock:
+                    keepalive = (
+                        self._active and self._session is not None
+                        and now - self._last_semantic_tx >= KEEPALIVE_INTERVAL)
+                if keepalive and self._device_connected():
+                    self._push_frame(force_semantic=True)

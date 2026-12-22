@@ -53,6 +53,7 @@ typedef struct {
     uint16_t rated_w;      /* rated power (W), flow normalization baseline */
     uint8_t  target_soc;   /* 0 = no tick, 1..100 = target SOC row */
     uint8_t  fault_level;  /* CV2_FAULT_* */
+    uint16_t fault_code;   /* host fault code, 0 = none (display: Studio/App) */
     uint16_t eta_min;      /* minutes until start/complete, 0xFFFF = unknown */
     uint8_t  flags;        /* CV2_FLAG_* */
 } ChargeV2Input;
@@ -61,6 +62,7 @@ typedef struct {
     /* Current target copy (for rendering semantics & target tick). */
     uint8_t  state;
     uint8_t  fault_level;
+    uint16_t fault_code;
     uint8_t  target_soc;
     uint8_t  flags;
     uint16_t eta_min;

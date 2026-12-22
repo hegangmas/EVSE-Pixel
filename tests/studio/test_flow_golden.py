@@ -89,7 +89,7 @@ int main(void) {
 
     /* 2. Plug-in rise choreography triggers and settles to amber. */
     ChargeV2State s;
-    ChargeV2Input in = { CV2_UNPLUGGED, 320, 0, 7000, 90, CV2_FAULT_NONE, 0xFFFF, 0 };
+    ChargeV2Input in = { CV2_UNPLUGGED, 320, 0, 7000, 90, CV2_FAULT_NONE, 0, 0xFFFF, 0 };
     charge_v2_snap(&s, &in);
     in.state = CV2_PLUGGED;
     step_ms(&s, &in, 200u);
@@ -242,3 +242,77 @@ def test_replay_start_applies_firmware_profile_on_mock():
         httpd.server_close()
         manager.close()
         thread.join(timeout=2.0)
+
+
+# Golden-frame parity: host preview render_frame vs firmware charge_v2
+# reference frames at equivalent semantic states (snap = steady state,
+# breath/flow phase 0 on both sides). Measured 2026-12-22 after aligning
+# host parameters (power-coupled wave amplitude, elastic shoulders,
+# meniscus lift, target tick): max diff <= 8, mean <= 1.81 across points.
+# Tolerance max<=12 / mean<=3 leaves headroom for the firmware sine-table
+# approximation and +-3% micro-noise while still catching real divergence
+# (e.g. removing the target tick alone gives max diff 26).
+_GOLDEN_C = r"""
+#include <stdio.h>
+#include "charge_v2.h"
+static void dump(const char *n, ChargeV2Input in, uint32_t age) {
+    ChargeV2State s; Frame f;
+    charge_v2_snap(&s, &in);
+    s.state_age_ms = age;
+    charge_v2_render(&s, &f);
+    printf("%s ", n);
+    for (int i = 0; i < 192; i++) printf("%02x", ((unsigned char *)f.rgb)[i]);
+    printf("\n");
+}
+int main(void) {
+    dump("plugged",  (ChargeV2Input){1, 320, 0,    7000, 90, 0, 0,     0xFFFF, 0}, 999999u);
+    dump("charging", (ChargeV2Input){3, 560, 6860, 7000, 90, 0, 0,     120,    0}, 999999u);
+    dump("trickle",  (ChargeV2Input){3, 860, 3000, 7000, 90, 0, 0,     20,     0}, 999999u);
+    dump("complete", (ChargeV2Input){4, 900, 0,    7000, 90, 0, 0,     0,      0}, 5000u);
+    dump("fault",    (ChargeV2Input){5, 560, 0,    7000, 90, 2, 0x101, 0xFFFF, 0}, 999999u);
+    return 0;
+}
+"""
+
+_GOLDEN_POINTS = {
+    "plugged": ({"state": "plugged", "soc": 32.0, "power_kw": 0.0}, None),
+    "charging": ({"state": "charging", "soc": 56.0, "power_kw": 6.86}, 0.0),
+    "trickle": ({"state": "charging", "soc": 86.0, "power_kw": 3.0}, 0.0),
+    "complete": ({"state": "complete", "soc": 90.0, "power_kw": 0.0}, None),
+    "fault": ({"state": "fault", "soc": 56.0, "power_kw": 0.0}, None),
+}
+
+
+def test_host_preview_matches_charge_v2_golden(tmp_path):
+    cc = shutil.which("cc")
+    if cc is None:
+        pytest.skip("host C compiler (cc) not available")
+    from host.studio.replay import render_frame
+
+    harness = tmp_path / "golden.c"
+    binary = tmp_path / "golden"
+    harness.write_text(_GOLDEN_C, encoding="utf-8")
+    subprocess.run(
+        [cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+         f"-I{ROOT / 'shared'}",
+         f"-I{ROOT / 'firmware' / 'effects'}",
+         str(ROOT / "firmware" / "effects" / "charge_v2.c"),
+         str(ROOT / "firmware" / "effects" / "fx_util.c"),
+         str(harness), "-o", str(binary)],
+        check=True)
+    out = subprocess.run([str(binary)], check=True,
+                         capture_output=True, text=True).stdout
+    seen = set()
+    for line in out.splitlines():
+        name, hexs = line.split()
+        seen.add(name)
+        firmware = bytes.fromhex(hexs)
+        sample, phase = _GOLDEN_POINTS[name]
+        host = render_frame(sample, 0.0, state_age_s=999.0,
+                            flow_phase=phase, target_soc=90.0)
+        diffs = [abs(a - b) for a, b in zip(firmware, host)]
+        max_diff, mean_diff = max(diffs), sum(diffs) / len(diffs)
+        print(f"golden {name}: max={max_diff} mean={mean_diff:.2f}")
+        assert max_diff <= 12, name
+        assert mean_diff <= 3.0, name
+    assert seen == set(_GOLDEN_POINTS)

@@ -220,6 +220,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                 keep_alive = bool(body.get("keep_alive", True))
                 self._send_json(HTTPStatus.OK, mgr.send_frame(rgb, keep_alive=keep_alive))
                 return
+            if path == "/api/rotation":
+                rotation = int(body["rotation"])
+                if not 0 <= rotation <= 3:
+                    raise ValueError("rotation must be 0..3")
+                self._send_json(HTTPStatus.OK, mgr.send_rotation(rotation))
+                return
             if path == "/api/off":
                 self._send_json(HTTPStatus.OK, mgr.off())
                 return

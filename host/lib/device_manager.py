@@ -114,6 +114,12 @@ class MockDevice:
         self._advance()
         self.calibration = {"gamma10": gamma10, "gain": list(gain), "deghost": deghost}
 
+    def send_rotation(self, rotation: int):
+        if not 0 <= rotation <= 3:
+            raise ValueError("rotation must be 0..3")
+        self._advance()
+        self.rotation = rotation
+
     def scan(self):
         self._advance()
         self.mode = 0
@@ -179,6 +185,11 @@ class RealDevice:
             raise ValueError("invalid calibration parameters")
         self._bench.request(0x13, bytes([gamma10, gain[0], gain[1], gain[2], deghost]))
 
+    def send_rotation(self, rotation: int):
+        if not 0 <= rotation <= 3:
+            raise ValueError("rotation must be 0..3")
+        self._bench.request(0x16, bytes([rotation]))
+
     def scan(self):
         return self._bench.command("scan")
 
@@ -208,6 +219,7 @@ class DeviceManager:
         self._mode: int = 0
         self._progress: int = 0
         self._brightness: int = 50
+        self._rotation: int = 0
         self._board_brightness_zero: bool = True
         self._calibration: dict = {"gamma10": 22, "gain": [100, 100, 100], "deghost": 1}
         self._last_scan: dict | None = None
@@ -271,6 +283,7 @@ class DeviceManager:
             "mode": self._mode,
             "progress": self._progress,
             "brightness": self._brightness,
+            "rotation": self._rotation,
             "calibration": dict(self._calibration),
             "last_scan": self._last_scan,
             "ota_busy": self._ota_busy,
@@ -321,6 +334,9 @@ class DeviceManager:
         return self._call(lambda: self._do_send_charge_state(
             state, soc_x10, power_w, rated_w, target_soc, fault_level, fault_code, eta_min, flags
         ))
+
+    def send_rotation(self, rotation: int) -> dict:
+        return self._call(lambda: self._do_send_rotation(rotation))
 
     def off(self) -> dict:
         return self._call(self._do_off)
@@ -469,6 +485,18 @@ class DeviceManager:
         self._mode = 6
         self._brightness = 100
         return {"ok": True, "semantic": True}
+
+    def _do_send_rotation(self, rotation: int) -> dict:
+        dev = self._require_dev()
+        try:
+            dev.send_rotation(rotation)
+        except (OSError, TimeoutError) as exc:
+            self._handle_io_error(exc)
+            raise
+        self._rotation = rotation
+        snap = self._snapshot()
+        self._emit("connection", snap)
+        return snap
 
     def _do_off(self) -> dict:
         dev = self._require_dev()

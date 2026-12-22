@@ -4,6 +4,7 @@
 #endif
 #ifdef PIXEL_MULTI_EFFECT
 #include "board.h"
+#include "rotate.h"
 #endif
 #include <string.h>
 
@@ -102,19 +103,6 @@ Result app_set_rotation(uint8_t rot) {
     app.rot_armed = false;
     board_set_rotation(rot);
     return OK;
-}
-static void rotate_frame(const Frame *src, Frame *dst, uint8_t rot) {
-    for (unsigned y = 0; y < 8; y++) {
-        for (unsigned x = 0; x < 8; x++) {
-            unsigned sx, sy;
-            if (rot == 1u)      { sx = y;      sy = 7u - x; }
-            else if (rot == 2u) { sx = 7u - x; sy = 7u - y; }
-            else                { sx = 7u - y; sy = x;      }
-            dst->rgb[y][x][0] = src->rgb[sy][sx][0];
-            dst->rgb[y][x][1] = src->rgb[sy][sx][1];
-            dst->rgb[y][x][2] = src->rgb[sy][sx][2];
-        }
-    }
 }
 #endif
 
@@ -289,6 +277,15 @@ static void schedule(uint32_t now) {
         else app.io.render(&f,app.mode,app.progress,now-app.start);
     }
     uint8_t *out=app.pwm[app.next];
+#ifdef PIXEL_MULTI_EFFECT
+    /* Rotate before post-processing so per-LED rgb3 calibration below is
+       indexed by physical LED position, not logical frame position. */
+    if (app.rotation) {
+        Frame rf;
+        rotate_frame(&f, &rf, app.rotation);
+        f = rf;
+    }
+#endif
     unsigned eff_bri = app.brightness;
 #ifdef PIXEL_MULTI_EFFECT
     /* Smooth 320ms cubic ease-in after boot/RESET switch. */
@@ -329,17 +326,7 @@ static void schedule(uint32_t now) {
 #endif
                 }
     }
-#ifdef PIXEL_MULTI_EFFECT
-    if (app.rotation) {
-        Frame rf;
-        rotate_frame(&f, &rf, app.rotation);
-        frame_pack(&rf, out);
-    } else {
-        frame_pack(&f, out);
-    }
-#else
     frame_pack(&f,out);
-#endif
     Result r=app.io.submit(out,gcc);
     if (r==OK) {
         app.blocked=false;

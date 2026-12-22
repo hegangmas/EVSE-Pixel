@@ -31,6 +31,7 @@ static void script_input(uint32_t t, ChargeV2Input *in) {
     in->rated_w = RATED_W;
     in->target_soc = 90u;
     in->fault_level = CV2_FAULT_NONE;
+    in->fault_code = 0u;
     in->eta_min = 0xFFFFu;
     in->flags = 0u;
 
