@@ -72,6 +72,7 @@ EVENT_STATE_MAP = {
 # item_completed / *_end close out work but the turn may continue).
 ACTIVITY_EVENTS = {"token_count", "agent_message_delta",
                    "reasoning_delta", "exec_command_output_delta",
+                   "custom_tool_call_output", "function_call_output",
                    "item_completed", "exec_command_end",
                    "patch_apply_end", "mcp_tool_call_end",
                    "web_search_end"}
@@ -117,22 +118,23 @@ class CodexRolloutSource:
 
     # -- discovery -------------------------------------------------
     def _newest_rollout(self, now: float):
-        """(path, mtime) of newest rollout in today/yesterday dirs."""
+        """(path, mtime) of newest rollout across all YYYY/MM/DD dirs.
+
+        Sessions are stored under their *creation* date, so resuming a
+        thread created days ago keeps updating that older folder.
+        """
         best, best_mtime = None, -1.0
-        for back in (0, 1):
-            day = time.localtime(now - back * 86400)
-            folder = self.sessions_dir / time.strftime("%Y/%m/%d", day)
+        try:
+            entries = self.sessions_dir.glob("*/*/*/rollout-*.jsonl")
+        except OSError:
+            return None
+        for entry in entries:
             try:
-                entries = list(folder.glob("rollout-*.jsonl"))
+                mtime = entry.stat().st_mtime
             except OSError:
                 continue
-            for entry in entries:
-                try:
-                    mtime = entry.stat().st_mtime
-                except OSError:
-                    continue
-                if mtime > best_mtime:
-                    best, best_mtime = entry, mtime
+            if mtime > best_mtime:
+                best, best_mtime = entry, mtime
         return (best, best_mtime) if best is not None else None
 
     # -- tailing ---------------------------------------------------

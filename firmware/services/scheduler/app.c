@@ -15,6 +15,14 @@ enum { GCC_LIMIT=0xFF, TX_TIMEOUT=30 };
 #else
 enum { GCC_LIMIT=0x20, TX_TIMEOUT=30 };
 #endif
+/* Software total power budget in (sum_pwm * gcc) units.
+ * RevA full-white (48960) @ GCC 0xC0 (9.40M) measured ~1.8 W.
+ * Default 5.0M caps full-white at ~0.96 W (GCC ~102) while leaving
+ * sparse animations (<40% duty) uncapped at full GCC 0xFF.
+ */
+#ifndef PIXEL_POWER_BUDGET
+#define PIXEL_POWER_BUDGET 5000000u
+#endif
 static const uint8_t gamma_lut[21][33]={
 #include "gamma.inc"
 };
@@ -315,6 +323,7 @@ static void schedule(uint32_t now) {
     if (gcc) {
         const uint8_t *curve=gamma_lut[app.cal.gamma10-10];
         unsigned divisor=gcc*10000u;
+        uint32_t pwm_sum=0u;
         for (unsigned y=0;y<8;y++)
             for (unsigned x=0;x<8;x++)
                 for (unsigned c=0;c<3;c++) {
@@ -336,7 +345,14 @@ static void schedule(uint32_t now) {
                     unsigned scaled=pwm*desired*app.cal.gain[c];
                     *v=(scaled+divisor/2)/divisor;
 #endif
+                    pwm_sum+=*v;
                 }
+#if PIXEL_POWER_BUDGET > 0
+        if (pwm_sum>0u && pwm_sum*(uint32_t)gcc>PIXEL_POWER_BUDGET) {
+            uint32_t capped=PIXEL_POWER_BUDGET/pwm_sum;
+            gcc=(uint8_t)(capped ? capped : 1u);
+        }
+#endif
     }
     frame_pack(&f,out);
     Result r=app.io.submit(out,gcc);

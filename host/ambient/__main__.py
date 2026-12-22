@@ -17,11 +17,13 @@ if str(ROOT) not in sys.path:
 from host.ambient import AmbientDaemon  # noqa: E402
 from host.ambient.render import STATES  # noqa: E402
 from host.ambient.sources import (  # noqa: E402
-    DEFAULT_STATE_FILE, AgentStateFileSource, SystemSource, write_agent_state)
+    DEFAULT_STATE_FILE, AgentStateFileSource, ClockSource, SystemSource,
+    write_agent_state)
 
 
 def _run_daemon(args) -> int:
     sources = [AgentStateFileSource(args.state_file)]
+    poll_interval = 0.5
     if args.codex:
         from host.ambient.codex import CodexRolloutSource
         sources.append(CodexRolloutSource())
@@ -30,10 +32,12 @@ def _run_daemon(args) -> int:
         typing = TypingSource()
         if typing.available:
             sources.append(typing)
+            poll_interval = 0.1  # 10 Hz so fast bursts are not capped at 2 keys/s
         else:
             print("typing source unavailable on this platform; ignored")
     if not args.no_system:
         sources.append(SystemSource())
+    clock_arg = None if args.no_night else ClockSource()
     if args.mock:
         count = [0]
 
@@ -41,7 +45,9 @@ def _run_daemon(args) -> int:
             assert len(frame) == 192
             count[0] += 1
 
-        daemon = AmbientDaemon(sources=sources, send=send)
+        daemon = AmbientDaemon(
+            sources=sources, clock=clock_arg, send=send,
+            poll_interval=poll_interval)
         frames = daemon.run(seconds=args.seconds or 2.0)
         print(f"mock: {frames} frames rendered")
         return 0
@@ -59,7 +65,9 @@ def _run_daemon(args) -> int:
                 dev.request(0x11, bytes([max(0, min(100, args.brightness))]))
                 daemon = AmbientDaemon(
                     sources=sources,
-                    send=lambda f: dev.request(0x10, f))
+                    clock=clock_arg,
+                    send=lambda f: dev.request(0x10, f),
+                    poll_interval=poll_interval)
                 remaining = 0.0
                 if args.seconds > 0:
                     remaining = max(0.1, args.seconds - (time.monotonic() - t0))
@@ -80,7 +88,9 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd")
     p.add_argument("--mock", action="store_true", help="offline render, no serial")
     p.add_argument("--port", help="explicit serial port")
-    p.add_argument("--brightness", type=int, default=80)
+    p.add_argument("--brightness", type=int, default=100)
+    p.add_argument("--no-night", action="store_true",
+                   help="disable 22:00-07:00 night dimming modulation")
     p.add_argument("--seconds", type=float, default=0.0,
                    help="run N seconds then exit (mock default 2)")
     p.add_argument("--codex", action="store_true",

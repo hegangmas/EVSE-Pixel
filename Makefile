@@ -48,6 +48,8 @@ ota-check:
 	@set -e; build/ota/test_matrix
 	@set -e; cc -std=c11 -Wall -Wextra -Werror -Ifirmware/services/scheduler tests/app_ota/rgb3_vectors.c -o build/ota/rgb3_vectors
 	@set -e; python tests/app_ota/check_rgb3.py
+	@set -e; cc -std=c11 -Wall -Wextra -Werror -DPIXEL_MULTI_EFFECT -Ishared -Ifirmware/bsp -Ifirmware/effects -Ifirmware/services/scheduler firmware/services/scheduler/app.c firmware/graphics/frame.c firmware/effects/charge_v2.c firmware/effects/fx_util.c tests/app_ota/test_abl.c -o build/ota/test_abl
+	@set -e; build/ota/test_abl
 check: ota-check release
 
 .PHONY: release

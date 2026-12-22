@@ -48,7 +48,7 @@ static bool boot_write_slot(unsigned slot, uint32_t value) {
     return fmc_program_word(OTA_META_BASE + sizeof(OtaMeta) + slot * 4u, value);
 }
 #else
-/* Host fault-injection hooks (provided by tests/G/test_boot.c). */
+/* Host fault-injection hooks (provided by tests/app_ota/test_boot.c). */
 const OtaMeta *boot_read_meta(void);
 const uint8_t *boot_stage_ptr(void);
 const uint8_t *boot_app_ptr(void);

@@ -6,15 +6,17 @@ Layout (cols left -> right, separated by dark gaps at x=2 and x=5):
   - Cols 3, 4: Memory usage      (cyan    -> violet -> magenta)
   - Cols 6, 7: Thermal / heat    (cool blue -> amber -> crimson, pulses when hot)
 
-Uses zero external packages (pure stdlib + macOS vm_stat / ps / sysctl / pmset).
-Press Ctrl+C to exit cleanly.
+Uses zero external packages (pure stdlib + macOS Mach/sysctl via ctypes, with
+subprocess fallback). Press Ctrl+C to exit cleanly.
 """
 import argparse
+import ctypes
 import math
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -24,14 +26,105 @@ if str(ROOT) not in sys.path:
 
 from host.lib.serial_v1 import connection, find_port
 
+# ---- macOS native Mach / sysctl bindings (zero-subprocess hot path) ----
+
+_PROCESSOR_CPU_LOAD_INFO = 2
+_CPU_STATE_MAX = 4
+_HOST_VM_INFO64 = 4
+_THERM_CACHE_TTL_S = 2.0
+
+
+class _VmStat64(ctypes.Structure):
+    _fields_ = [
+        ("free_count", ctypes.c_uint32),
+        ("active_count", ctypes.c_uint32),
+        ("inactive_count", ctypes.c_uint32),
+        ("wire_count", ctypes.c_uint32),
+        ("zero_fill_count", ctypes.c_uint64),
+        ("reactivations", ctypes.c_uint64),
+        ("pageins", ctypes.c_uint64),
+        ("pageouts", ctypes.c_uint64),
+        ("faults", ctypes.c_uint64),
+        ("cow_faults", ctypes.c_uint64),
+        ("lookups", ctypes.c_uint64),
+        ("hits", ctypes.c_uint64),
+        ("purges", ctypes.c_uint64),
+        ("purgeable_count", ctypes.c_uint32),
+        ("speculative_count", ctypes.c_uint32),
+        ("decompressions", ctypes.c_uint64),
+        ("compressions", ctypes.c_uint64),
+        ("swapins", ctypes.c_uint64),
+        ("swapouts", ctypes.c_uint64),
+        ("compressor_page_count", ctypes.c_uint32),
+        ("throttled_count", ctypes.c_uint32),
+        ("external_page_count", ctypes.c_uint32),
+        ("internal_page_count", ctypes.c_uint32),
+        ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
+    ]
+
+
+def _load_darwin_libc():
+    if sys.platform != "darwin":
+        return None, 0, 0
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        libc.mach_host_self.restype = ctypes.c_uint32
+        libc.mach_task_self.restype = ctypes.c_uint32
+        return libc, int(libc.mach_host_self()), int(libc.mach_task_self())
+    except Exception:
+        return None, 0, 0
+
+
+_LIBC, _MACH_HOST, _MACH_TASK = _load_darwin_libc()
+_SAMPLER_LOCK = threading.Lock()
+_PREV_CPU_TICKS = None
+_LAST_CPU_PCT = 0.0
+_THERM_CACHE_VAL = 0.0
+_THERM_CACHE_AT = 0.0
+
 
 def _read_total_mem_bytes() -> int:
+    if _LIBC is not None:
+        try:
+            mem_sz = ctypes.c_uint64(0)
+            sz = ctypes.c_size_t(ctypes.sizeof(mem_sz))
+            if _LIBC.sysctlbyname(b"hw.memsize", ctypes.byref(mem_sz), ctypes.byref(sz), None, 0) == 0:
+                if mem_sz.value > 0:
+                    return int(mem_sz.value)
+        except Exception:
+            pass
     out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True).strip()
     return int(out)
 
 
-def read_cpu_pct() -> float:
-    """Estimate total CPU utilization (0..100) using ps without sudo."""
+def _read_cpu_ticks_mach():
+    if _LIBC is None:
+        return None
+    num_cpus = ctypes.c_uint32(0)
+    info_ptr = ctypes.POINTER(ctypes.c_int32)()
+    info_cnt = ctypes.c_uint32(0)
+    kr = _LIBC.host_processor_info(
+        _MACH_HOST,
+        _PROCESSOR_CPU_LOAD_INFO,
+        ctypes.byref(num_cpus),
+        ctypes.byref(info_ptr),
+        ctypes.byref(info_cnt),
+    )
+    if kr != 0 or not info_ptr or num_cpus.value == 0:
+        return None
+    try:
+        totals = [0, 0, 0, 0]
+        for i in range(num_cpus.value):
+            base = i * _CPU_STATE_MAX
+            for s in range(_CPU_STATE_MAX):
+                totals[s] += int(info_ptr[base + s]) & 0xFFFFFFFF
+        return tuple(totals)
+    finally:
+        _LIBC.vm_deallocate(_MACH_TASK, ctypes.cast(info_ptr, ctypes.c_void_p), info_cnt.value * 4)
+
+
+def _read_cpu_pct_ps() -> float:
+    """Fallback CPU utilization estimate (0..100) using ps without sudo."""
     ncpu = os.cpu_count() or 1
     out = subprocess.check_output(["ps", "-A", "-o", "%cpu"], text=True)
     total = 0.0
@@ -46,8 +139,43 @@ def read_cpu_pct() -> float:
     return max(0.0, min(100.0, total / ncpu))
 
 
+def read_cpu_pct() -> float:
+    """Read instantaneous CPU utilization (0..100) via Mach host_processor_info."""
+    global _PREV_CPU_TICKS, _LAST_CPU_PCT
+    ticks = _read_cpu_ticks_mach()
+    if ticks is not None:
+        with _SAMPLER_LOCK:
+            prev = _PREV_CPU_TICKS
+            _PREV_CPU_TICKS = ticks
+            if prev is None:
+                try:
+                    _LAST_CPU_PCT = _read_cpu_pct_ps()
+                except Exception:
+                    _LAST_CPU_PCT = 0.0
+                return _LAST_CPU_PCT
+            d = [(b - a) & 0xFFFFFFFF for a, b in zip(prev, ticks)]
+            total = sum(d)
+            if total > 0:
+                active = d[0] + d[1] + d[3]  # user + system + nice
+                _LAST_CPU_PCT = max(0.0, min(100.0, 100.0 * active / total))
+            return _LAST_CPU_PCT
+    return _read_cpu_pct_ps()
+
+
 def read_mem_pct(total_bytes: int) -> float:
-    """Compute active + wired + compressed memory fraction (0..100) from vm_stat."""
+    """Compute active + wired + compressed memory fraction (0..100) via Mach vm_statistics64."""
+    if total_bytes <= 0:
+        return 0.0
+    if _LIBC is not None:
+        try:
+            vm = _VmStat64()
+            cnt = ctypes.c_uint32(ctypes.sizeof(vm) // 4)
+            if _LIBC.host_statistics64(_MACH_HOST, _HOST_VM_INFO64, ctypes.byref(vm), ctypes.byref(cnt)) == 0:
+                page_size = os.sysconf("SC_PAGE_SIZE")
+                used_pages = vm.active_count + vm.wire_count + vm.compressor_page_count
+                return max(0.0, min(100.0, (used_pages * page_size / total_bytes) * 100.0))
+        except Exception:
+            pass
     out = subprocess.check_output(["vm_stat"], text=True)
     m_page = re.search(r"page size of (\d+) bytes", out)
     page_size = int(m_page.group(1)) if m_page else 16384
@@ -66,18 +194,25 @@ def read_mem_pct(total_bytes: int) -> float:
 
 
 def read_thermal_raw() -> float:
-    """Return thermal level (0..100) using pmset warning floor when available."""
+    """Return thermal level (0..100) using TTL-cached pmset warning floor."""
+    global _THERM_CACHE_VAL, _THERM_CACHE_AT
+    now = time.monotonic()
+    with _SAMPLER_LOCK:
+        if _THERM_CACHE_AT > 0.0 and (now - _THERM_CACHE_AT) < _THERM_CACHE_TTL_S:
+            return _THERM_CACHE_VAL
+    val = 0.0
     try:
         out = subprocess.check_output(["pmset", "-g", "therm"], text=True)
+        m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", out)
+        if m:
+            limit = int(m.group(1))
+            val = max(0.0, min(100.0, (100 - limit) * 2.0 + 35.0))
     except Exception:
-        return 0.0
-    # Apple Silicon Macs often report "No thermal warning level" when nominal.
-    m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", out)
-    if m:
-        limit = int(m.group(1))
-        # Lower speed limit implies higher thermal throttling.
-        return max(0.0, min(100.0, (100 - limit) * 2.0 + 35.0))
-    return 0.0
+        val = 0.0
+    with _SAMPLER_LOCK:
+        _THERM_CACHE_VAL = val
+        _THERM_CACHE_AT = now
+    return val
 
 
 def lerp_rgb(a, b, t: float):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -74,22 +75,21 @@ class AgentStateFileSource:
 class SystemSource:
     """CPU/memory/thermal three-column dashboard as ambient backdrop.
 
-    Reuses host.mac_status sampling + rendering; on non-macOS or any
-    sampling failure it stays silent (returns None).
+    Samples host.mac_status subprocesses (ps, vm_stat, pmset) on a
+    background daemon thread so poll() never stalls the 20 fps render
+    loop. On non-macOS or any sampling failure it stays silent.
     """
 
     def __init__(self, sample_interval: float = 1.0, vivid: bool = True):
         self.sample_interval = sample_interval
         self.vivid = vivid
-        self._next = 0.0
         self._total_mem = None
         self._smooth = None
         self._last: Optional[Signal] = None
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
 
-    def poll(self, now: float) -> Optional[Signal]:
-        if now < self._next:
-            return self._last
-        self._next = now + self.sample_interval
+    def _sample_once(self, now: float) -> Optional[Signal]:
         try:
             from host import mac_status as ms
             if self._total_mem is None:
@@ -98,7 +98,6 @@ class SystemSource:
             mem = ms.read_mem_pct(self._total_mem)
             therm = max(ms.read_thermal_raw(), min(100.0, 15.0 + cpu * 1.15))
         except Exception:
-            self._last = None
             return None
         if self._smooth is None:
             self._smooth = [cpu, mem, therm]
@@ -112,8 +111,22 @@ class SystemSource:
             "mem": ms.map_mem_display(mem_s, self.vivid),
             "therm": ms.map_therm_display(therm_s, self.vivid),
         }
-        self._last = Signal("system", "system", timestamp=now, payload=payload)
-        return self._last
+        return Signal("system", "system", timestamp=now, payload=payload)
+
+    def _worker(self) -> None:
+        while True:
+            sig = self._sample_once(time.time())
+            with self._lock:
+                self._last = sig
+            time.sleep(self.sample_interval)
+
+    def poll(self, now: float) -> Optional[Signal]:
+        if self._thread is None:
+            self._thread = threading.Thread(
+                target=self._worker, name="ambient-system", daemon=True)
+            self._thread.start()
+        with self._lock:
+            return self._last
 
 
 class ClockSource:

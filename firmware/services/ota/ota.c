@@ -76,7 +76,7 @@ static bool ota_stage_vec_ok(uint32_t size) {
     return ota_vector_valid(sp, pc, size);
 }
 #else
-/* Host mock hooks (defined in tests/G/test_ota.c) */
+/* Host mock hooks (defined in tests/app_ota/test_ota.c) */
 bool ota_stage_erase_page(uint32_t addr);
 bool ota_stage_write(uint32_t addr, const uint8_t *src, uint32_t len);
 bool ota_meta_write(const OtaMeta *meta);

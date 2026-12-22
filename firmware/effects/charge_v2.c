@@ -517,6 +517,24 @@ void charge_v2_render(const ChargeV2State *s, Frame *out) {
             if (gain == 0u) continue;
 
             uint32_t lg_q8 = (level_q8 * gain + 128u) >> 8;
+            /* Deterministic rising micro-bubbles inside the liquid column during
+               charging (density scales with power, zero RNG state, gentle lift). */
+            if (s->state == CV2_CHARGING && !s->celebrating && p_sm >= 32u &&
+                x >= 2 && x <= 5 && row_from_bottom < top_row) {
+                uint32_t col_off = (uint32_t)((x - 2) * 59u);
+                uint32_t b_ph = ((s->clock_ms / 18u) + col_off + (uint32_t)(row_from_bottom * 37u)) & 255u;
+                uint32_t thresh = 246u - ((p_sm * 18u) >> 8); /* 228..246 */
+                if (b_ph > thresh) {
+                    uint32_t b_span = 256u - thresh;
+                    uint32_t half = b_span >> 1;
+                    uint32_t d = b_ph - thresh;
+                    uint32_t tri = (d <= half) ? d : (b_span - d);
+                    uint32_t b_lift = half ? ((tri * 22u) / half) : 0u; /* smooth 0->22->0 Q8 */
+                    uint32_t b_scaled = (b_lift * global_mul_q8 + 128u) >> 8;
+                    lg_q8 = lg_q8 + b_scaled;
+                    if (lg_q8 > 256u) lg_q8 = 256u;
+                }
+            }
             out->rgb[y][x][0] = fx_clamp_u8((int32_t)((r * lg_q8 + 128u) >> 8));
             out->rgb[y][x][1] = fx_clamp_u8((int32_t)((g * lg_q8 + 128u) >> 8));
             out->rgb[y][x][2] = fx_clamp_u8((int32_t)((b * lg_q8 + 128u) >> 8));

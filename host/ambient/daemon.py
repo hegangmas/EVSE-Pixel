@@ -8,14 +8,17 @@ from .core import Arbiter, CrossFader
 from .sources import AgentStateFileSource, ClockSource, SystemSource
 
 
+_UNSET = object()
+
+
 class AmbientDaemon:
-    def __init__(self, sources=None, clock: Optional[ClockSource] = None,
+    def __init__(self, sources=None, clock=_UNSET,
                  send: Optional[Callable[[bytes], None]] = None,
                  fps: float = 20.0, poll_interval: float = 0.5):
         self.sources = sources if sources is not None else [
             AgentStateFileSource(), SystemSource()]
         self.arbiter = Arbiter(self.sources)
-        self.clock = clock if clock is not None else ClockSource()
+        self.clock = ClockSource() if clock is _UNSET else clock
         self.send = send
         self.fps = fps
         self.poll_interval = poll_interval
@@ -48,15 +51,12 @@ class AmbientDaemon:
         """Run the loop; seconds=0 means forever. Returns frames sent."""
         t0 = time.monotonic()
         interval = 1.0 / self.fps
-        try:
-            while True:
-                now = time.monotonic()
-                if seconds > 0 and now - t0 >= seconds:
-                    break
-                # Signal timestamps are wall-clock; render phase uses the
-                # same clock so done-ttl/staleness line up.
-                self.step(time.time())
-                time.sleep(interval)
-        except KeyboardInterrupt:
-            pass
+        while True:
+            now = time.monotonic()
+            if seconds > 0 and now - t0 >= seconds:
+                break
+            # Signal timestamps are wall-clock; render phase uses the
+            # same clock so done-ttl/staleness line up.
+            self.step(time.time())
+            time.sleep(interval)
         return self.frames_sent
