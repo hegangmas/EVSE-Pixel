@@ -12,6 +12,8 @@ python3 -m host.ambient --mock          # 离线渲染冒烟（默认 2 秒）
 python3 -m host.ambient set thinking    # 写 agent 状态（wrapper/hook 用）
 python3 -m host.ambient set building --progress 0.5
 python3 -m host.ambient set done
+tools/check-with-light.sh               # make check 上灯（见 Wrapper 节）
+tools/gemini-with-light.sh              # Gemini 会话上灯
 ```
 
 ## 架构
@@ -58,22 +60,39 @@ error 红色双闪、building 蓝柱高度=进度。
 写入应原子化（先写临时文件再 rename），`set` 子命令已如此实现。
 长任务需周期性刷新 `updated_at`（建议每 10 s），否则 30 s 后降级 idle。
 
-## Wrapper 示例：make check
+## Wrapper：让命令自己报状态
+
+状态文件靠被监控方主动写，守护进程不猜进程。通用入口是
+`wrap` 子命令：运行期间每 10 秒心跳刷新状态文件（否则超过
+30 秒过期降级 idle，长构建中途灯就灭了），退出时按退出码写
+`done`/`error`，并原样透传子进程退出码（信号杀死为 128+N，
+命令不存在为 127，用户 Ctrl+C/SIGTERM 停掉的写 `idle` 不写
+`error`）。Ctrl+C 留给子进程自己处理，wrapper 只在子进程真正
+退出时结束。
 
 ```sh
-#!/bin/sh
-# tools/check-with-light.sh —— 构建状态上灯
-python3 -m host.ambient set building --progress 0.1
-if make check; then
-  python3 -m host.ambient set done
-else
-  python3 -m host.ambient set error
-  exit 1
-fi
+tools/check-with-light.sh            # make check：building -> done/error
+tools/gemini-with-light.sh           # Gemini 会话：thinking -> idle/error
+python3 -m host.ambient wrap --state thinking -- <任意命令>
+python3 -m host.ambient wrap --state building --progress 0.5 -- make check
 ```
 
-AI agent 的 hook 同理：开始思考写 `thinking`，等用户输入写
-`waiting_input`，完成写 `done`，失败写 `error`。
+两个现成脚本都在 `tools/`，额外参数透传给被包的命令。
+
+限制，说清楚：
+
+- Gemini wrapper 跟踪的是**整个会话**，不是单轮对话。等你输入
+  时灯仍是 `thinking`，拿不到 `waiting_input`——那需要 Gemini
+  自身的 hook，wrapper 层推断不出来（猜进程不可靠，见上）。
+- 一个状态文件同一时刻只有一个写入者。后启动的 wrapper 接管
+  灯，先启动的停止心跳且退出时不覆盖；手动 `set` 同样接管。
+  同时跑构建和 agent 时，灯只跟最后启动的那个。
+- `building` 的 progress 是固定值（脚本里 0.5），表示"在跑"，
+  不是实测百分比。
+
+AI agent 若有 hook，仍可直接用 `set` 写细粒度状态：开始思考
+`thinking`，等用户输入 `waiting_input`，完成 `done`，失败
+`error`；长任务记得周期刷新 `updated_at`。
 
 ## 加新状态源
 
@@ -101,3 +120,35 @@ thinking/building(60) 时让位。
 热度模型：每次检测到按键热度 +0.08，指数衰减时间常数 6 秒，
 封顶 1.0（约等于持续 125 键/分钟）。默认关闭，显式加
 `--typing` 才开启；非 macOS 自动静默忽略。
+
+## Codex / ChatGPT 桌面状态源（--codex，默认关）
+
+```sh
+python3 -m host.ambient --codex
+```
+
+原理：ChatGPT/Codex 桌面应用与 CLI 共用 `~/.codex`（`CODEX_HOME`
+可覆盖），每个会话把事件逐行追加到
+`sessions/YYYY/MM/DD/rollout-*.jsonl`。状态源尾随最近修改的
+rollout（只扫近两天目录），把事件类型映射为灯状态：
+任务开始/工具调用/推理 → `thinking`，审批请求类 →
+`waiting_input`，任务完成 → `done`（3 秒后回 idle），错误类 →
+`error`。`thinking` 超过 120 秒无新事件降级 idle（防崩溃残留）；
+`waiting_input` 不超时，它本来就在等你。用户中断
+（`turn_aborted`）立即回 idle。守护进程启动时回放文件尾部会按
+文件最后写入时间回溯状态年龄，旧的完成/错误/被遗弃的审批不会
+被当成刚发生重新亮起（回放的等待状态超过 2 小时视为遗弃）。
+
+隐私设计：只读事件类型名。提取用正则只取每行的两个 `type`
+字段（信封与 payload），消息正文不解析、不保存、不打印。
+默认关闭，显式加 `--codex` 才读本地会话文件。
+
+优先级与 agent 状态文件源同级（同一 PRIORITY 带），仲裁时
+时间戳新者胜：同时用 Codex 和 wrapper 时，灯跟最近有动静的
+那个。
+
+失效风险：事件名是逆向 rollout 格式所得，不是官方 API。
+Codex 升级改名后未知事件会被忽略、灯保持 idle，需要更新
+`host/ambient/codex.py` 里的 `EVENT_STATE_MAP`（映射表集中
+一处）。审批事件名在不同版本有变体，表里已尽量列全，但仍需
+在真实桌面应用上验证。

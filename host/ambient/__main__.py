@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """CLI: python3 -m host.ambient [--mock] [--state-file PATH] [--seconds N]
         python3 -m host.ambient set <state> [--progress N] [--state-file PATH]
+        python3 -m host.ambient wrap [--state S] [--done-state S] -- <cmd...>
 """
 from __future__ import annotations
 
@@ -21,6 +22,9 @@ from host.ambient.sources import (  # noqa: E402
 
 def _run_daemon(args) -> int:
     sources = [AgentStateFileSource(args.state_file)]
+    if args.codex:
+        from host.ambient.codex import CodexRolloutSource
+        sources.append(CodexRolloutSource())
     if args.typing:
         from host.ambient.typing import TypingSource
         typing = TypingSource()
@@ -79,6 +83,10 @@ def main(argv=None) -> int:
     p.add_argument("--brightness", type=int, default=80)
     p.add_argument("--seconds", type=float, default=0.0,
                    help="run N seconds then exit (mock default 2)")
+    p.add_argument("--codex", action="store_true",
+                   help="Codex/ChatGPT desktop rollout tail source "
+                        "(opt-in; reads event type names only, "
+                        "never message bodies)")
     p.add_argument("--typing", action="store_true",
                    help="typing heatmap source (opt-in; rhythm only, "
                         "never key content)")
@@ -89,11 +97,36 @@ def main(argv=None) -> int:
     s.add_argument("state", choices=sorted(STATES))
     s.add_argument("--progress", type=float, default=0.0)
     s.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
+    w = sub.add_parser(
+        "wrap", help="run a command with light tracking "
+                     "(heartbeat + done/error on exit, exit code preserved)")
+    w.add_argument("--state", choices=sorted(STATES), default="thinking",
+                   help="state while the command runs (default thinking)")
+    w.add_argument("--progress", type=float, default=0.0)
+    w.add_argument("--done-state", choices=sorted(STATES), default="done",
+                   help="state on exit code 0 (default done; "
+                        "use idle for interactive sessions)")
+    w.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
+    w.add_argument("command", nargs=argparse.REMAINDER,
+                   help="command to run, after --")
     args = p.parse_args(argv)
     if args.cmd == "set":
         write_agent_state(args.state_file, args.state, args.progress)
         print(f"{args.state} -> {args.state_file}")
         return 0
+    if args.cmd == "wrap":
+        from host.ambient.wrap import run_wrapped
+        command = args.command[1:] if args.command[:1] == ["--"] \
+            else args.command
+        if not command:
+            w.error("wrap needs a command after --")
+        code = run_wrapped(command, args.state_file,
+                           running_state=args.state,
+                           progress=args.progress,
+                           success_state=args.done_state)
+        if code == 127:
+            print(f"wrap: command not found: {command[0]}", file=sys.stderr)
+        return code
     return _run_daemon(args)
 
 

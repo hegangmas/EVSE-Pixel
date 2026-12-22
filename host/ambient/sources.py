@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
@@ -16,15 +17,34 @@ DONE_TTL_S = 3.0      # done celebration is time-boxed
 
 
 def write_agent_state(path, state: str, progress: float = 0.0,
-                      now: Optional[float] = None) -> None:
-    """Atomically write the agent state file (for wrappers/hooks)."""
+                      now: Optional[float] = None,
+                      owner: Optional[str] = None) -> None:
+    """Atomically write the agent state file (for wrappers/hooks).
+
+    ``owner`` is an optional writer token (see wrap.py): readers
+    ignore it, wrappers use it to avoid clobbering each other.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"state": state, "progress": progress,
             "updated_at": time.time() if now is None else now}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data))
-    os.replace(tmp, path)
+    if owner is not None:
+        data["owner"] = owner
+    # Unique tmp name per writer: concurrent wrappers (last starter
+    # wins) must not share one tmp file, or one writer's replace can
+    # pull it out from under another's write.
+    fd, tmp = tempfile.mkstemp(dir=path.parent,
+                               prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(data))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class AgentStateFileSource:
