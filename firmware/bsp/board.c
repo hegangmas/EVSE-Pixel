@@ -14,9 +14,16 @@ void board_led_enable(bool enable) {
     else GPIO_BC(GPIOB) = 1;
 }
 
+enum { EFFECT_BKP_MAGIC = 0x5Au, ROT_BKP_MAGIC = 0xA5u, ROT_ARMED_BIT = 4u };
+
 uint8_t board_boot_effect(uint8_t count) {
-    if (count <= 1) return 0;
-    enum { EFFECT_BKP_MAGIC = 0x5Au };
+    uint8_t id = 0, rot = 0;
+    bool armed = false;
+    board_boot_state(count, &id, &rot, &armed);
+    return id;
+}
+
+void board_boot_state(uint8_t count, uint8_t *effect_out, uint8_t *rotation_out, bool *armed_out) {
     uint32_t rst = RCU_RSTSCK;
     RCU_RSTSCK |= RCU_RSTSCK_RSTFC;
     bool ext_reset = (rst & RCU_RSTSCK_EPRSTF) &&
@@ -25,14 +32,54 @@ uint8_t board_boot_effect(uint8_t count) {
                               RCU_RSTSCK_LPRSTF));
     RCU_APB1EN |= RCU_APB1EN_PMUEN | RCU_APB1EN_BKPIEN;
     PMU_CTL |= PMU_CTL_BKPWEN;
-    uint16_t raw = BKP_DATA0;
+
+    uint16_t raw_fx = BKP_DATA0;
     uint8_t id = 0;
-    if ((raw >> 8) == EFFECT_BKP_MAGIC && (raw & 0xFFu) < count) {
-        id = (uint8_t)(raw & 0xFFu);
-        if (ext_reset) id = (uint8_t)((id + 1u) % count);
+    bool fx_valid = ((raw_fx >> 8) == EFFECT_BKP_MAGIC && count > 0 && (raw_fx & 0xFFu) < count);
+    if (fx_valid) id = (uint8_t)(raw_fx & 0xFFu);
+
+    uint16_t raw_rot = BKP_DATA1;
+    uint8_t rot = 0;
+    bool armed = false;
+    if ((raw_rot >> 8) == ROT_BKP_MAGIC) {
+        rot = (uint8_t)(raw_rot & 3u);
+        armed = (raw_rot & ROT_ARMED_BIT) != 0u;
     }
+
+    bool next_armed = false;
+    if (ext_reset && fx_valid && count > 1) {
+        if (armed) {
+            /* Double-tap RESET within the startup window: revert effect & rotate +90 deg CW. */
+            id = (uint8_t)((id + count - 1u) % count);
+            rot = (uint8_t)((rot + 1u) & 3u);
+            next_armed = false;
+        } else {
+            /* Single RESET: advance to next effect & arm the double-tap window. */
+            id = (uint8_t)((id + 1u) % count);
+            next_armed = true;
+        }
+    }
+
     BKP_DATA0 = (uint16_t)((EFFECT_BKP_MAGIC << 8) | id);
-    return id;
+    BKP_DATA1 = (uint16_t)((ROT_BKP_MAGIC << 8) | (next_armed ? ROT_ARMED_BIT : 0u) | rot);
+    if (effect_out) *effect_out = id;
+    if (rotation_out) *rotation_out = rot;
+    if (armed_out) *armed_out = next_armed;
+}
+
+void board_set_rotation(uint8_t rot) {
+    RCU_APB1EN |= RCU_APB1EN_PMUEN | RCU_APB1EN_BKPIEN;
+    PMU_CTL |= PMU_CTL_BKPWEN;
+    BKP_DATA1 = (uint16_t)((ROT_BKP_MAGIC << 8) | (rot & 3u));
+}
+
+void board_disarm_rotation(void) {
+    RCU_APB1EN |= RCU_APB1EN_PMUEN | RCU_APB1EN_BKPIEN;
+    PMU_CTL |= PMU_CTL_BKPWEN;
+    uint16_t raw = BKP_DATA1;
+    if ((raw >> 8) == ROT_BKP_MAGIC && (raw & ROT_ARMED_BIT)) {
+        BKP_DATA1 = (uint16_t)(raw & (uint16_t)~ROT_ARMED_BIT);
+    }
 }
 
 static bool wait_bits(volatile uint32_t *reg, uint32_t mask, uint32_t value) {

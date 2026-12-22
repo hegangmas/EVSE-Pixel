@@ -2,6 +2,9 @@
 #if defined(PIXEL_BOOT_MATRIX) || defined(PIXEL_MULTI_EFFECT)
 #include "rgb3.h"
 #endif
+#ifdef PIXEL_MULTI_EFFECT
+#include "board.h"
+#endif
 #include <string.h>
 
 enum { OFF, PLUG, WAITING, CHARGING, COMPLETE, STREAM, CHARGE_SEMANTIC };
@@ -42,6 +45,9 @@ static struct {
     ChargeV2Input charge_input;
     uint32_t charge_last_rx;
     uint32_t charge_last_step;
+    uint8_t rotation;
+    bool rot_armed;
+    uint32_t rot_arm_at;
 #endif
 } app;
 
@@ -84,6 +90,31 @@ Result app_charge_state(const ChargeV2Input *in, uint32_t now) {
     app.charge_input = *in;
     app.charge_last_rx = now;
     return OK;
+}
+void app_init_rotation(uint8_t rot, bool armed, uint32_t now) {
+    app.rotation = rot & 3u;
+    app.rot_armed = armed;
+    app.rot_arm_at = now;
+}
+Result app_set_rotation(uint8_t rot) {
+    if (rot > 3u) return FAULT;
+    app.rotation = rot;
+    app.rot_armed = false;
+    board_set_rotation(rot);
+    return OK;
+}
+static void rotate_frame(const Frame *src, Frame *dst, uint8_t rot) {
+    for (unsigned y = 0; y < 8; y++) {
+        for (unsigned x = 0; x < 8; x++) {
+            unsigned sx, sy;
+            if (rot == 1u)      { sx = y;      sy = 7u - x; }
+            else if (rot == 2u) { sx = 7u - x; sy = 7u - y; }
+            else                { sx = 7u - y; sy = x;      }
+            dst->rgb[y][x][0] = src->rgb[sy][sx][0];
+            dst->rgb[y][x][1] = src->rgb[sy][sx][1];
+            dst->rgb[y][x][2] = src->rgb[sy][sx][2];
+        }
+    }
 }
 #endif
 
@@ -298,7 +329,17 @@ static void schedule(uint32_t now) {
 #endif
                 }
     }
+#ifdef PIXEL_MULTI_EFFECT
+    if (app.rotation) {
+        Frame rf;
+        rotate_frame(&f, &rf, app.rotation);
+        frame_pack(&rf, out);
+    } else {
+        frame_pack(&f, out);
+    }
+#else
     frame_pack(&f,out);
+#endif
     Result r=app.io.submit(out,gcc);
     if (r==OK) {
         app.blocked=false;
@@ -317,6 +358,12 @@ static void schedule(uint32_t now) {
 }
 
 void app_tick(uint32_t now) {
+#ifdef PIXEL_MULTI_EFFECT
+    if (app.rot_armed && (now - app.rot_arm_at >= 650u)) {
+        app.rot_armed = false;
+        board_disarm_rotation();
+    }
+#endif
     schedule(now);
     app.io.service_usb();
 }

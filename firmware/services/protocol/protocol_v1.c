@@ -110,6 +110,10 @@ static void execute(unsigned n) {
         }
         break;
     }
+    case 0x16:
+        if (n != 1 || p[0] > 3) err = 2;
+        else r = app_set_rotation(p[0]);
+        break;
 #endif
     case 0x20:
         err = ota_begin(p, (uint16_t)n, board_ms());

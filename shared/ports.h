@@ -41,6 +41,8 @@ uint8_t effect_count(void);
 void effect_select(uint8_t id);
 uint8_t effect_selected(void);
 Result app_select_effect(uint8_t id, uint32_t now);
+Result app_set_rotation(uint8_t rot);
+void app_init_rotation(uint8_t rot, bool armed, uint32_t now);
 Result app_charge_state(const ChargeV2Input *in, uint32_t now);
 #endif
 bool usb_ready(void);

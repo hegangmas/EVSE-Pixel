@@ -35,9 +35,15 @@ int main(void) {
         usb_init();
         if (!usb_ready()) { for (;;) __asm__ volatile("wfi"); }
 #ifdef PIXEL_MULTI_EFFECT
-        effect_select(board_boot_effect(effect_count()));
+        uint8_t fx = 0, rot = 0;
+        bool armed = false;
+        board_boot_state(effect_count(), &fx, &rot, &armed);
+        effect_select(fx);
 #endif
         app_init(&ports,board_ms());
+#ifdef PIXEL_MULTI_EFFECT
+        app_init_rotation(rot, armed, board_ms());
+#endif
         for (;;) {
 #ifdef PIXEL_USB_BENCH
             if (usb_bench_skip_sched()) {
