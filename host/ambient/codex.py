@@ -14,6 +14,7 @@ idle until this table is updated.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -90,6 +91,7 @@ WAITING_REPLAY_MAX_S = 2 * 3600.0
                         # old file tail at startup/switch: an approval
                         # abandoned hours ago must not light forever
 TAIL_BYTES = 256 * 1024  # on first sight of a file, read only its tail
+DISCOVERY_INTERVAL_S = 2.0  # throttle full directory glob (matches Antigravity)
 
 _TYPE_RE = re.compile(rb'"type"\s*:\s*"([A-Za-z0-9_]+)"')
 
@@ -100,6 +102,42 @@ def extract_event_types(line: bytes) -> list:
             for m in _TYPE_RE.findall(line)[:2]]
 
 
+def extract_rate_limits(line: bytes) -> Optional[tuple[float, Optional[float]]]:
+    """Extract (remaining_pct, resets_at) from a token_count rate_limits block.
+
+    Only reads numeric used_percent/resets_at fields; returns None if missing.
+    """
+    if b'"token_count"' not in line or b'"rate_limits"' not in line:
+        return None
+    try:
+        idx = line.find(b'"rate_limits"')
+        if idx < 0:
+            return None
+        brace = line.find(b"{", idx)
+        if brace < 0:
+            return None
+        obj, _ = json.JSONDecoder().raw_decode(line[brace:].decode("utf-8", "ignore"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    rem: list[float] = []
+    resets: list[float] = []
+    for key in ("primary", "secondary"):
+        bucket = obj.get(key)
+        if not isinstance(bucket, dict):
+            continue
+        used = bucket.get("used_percent")
+        if isinstance(used, (int, float)) and not isinstance(used, bool):
+            rem.append(max(0.0, min(100.0, 100.0 - float(used))))
+        rst = bucket.get("resets_at")
+        if isinstance(rst, (int, float)) and not isinstance(rst, bool):
+            resets.append(float(rst))
+    if not rem:
+        return None
+    return min(rem), (min(resets) if resets else None)
+
+
 class CodexRolloutSource:
     """Tail the newest Codex rollout; same priority bands as the
     agent state-file source, so the arbiter's tie-break (newest
@@ -107,16 +145,22 @@ class CodexRolloutSource:
 
     zone = "left"   # split-zone display: Codex owns the left half
 
-    def __init__(self, codex_home=None):
+    def __init__(self, codex_home=None, quota: bool = False):
         home = codex_home or os.environ.get("CODEX_HOME") \
             or Path.home() / ".codex"
         self.sessions_dir = Path(home) / "sessions"
+        self.quota = bool(quota)
         self._path: Optional[Path] = None
         self._offset = 0
         self._partial = b""
         self._state: Optional[str] = None
         self._state_since = 0.0
         self._last_event_at = 0.0
+        self._last_scan = 0.0
+        self._cached_mtime = -1.0
+        self._quota_pct: Optional[float] = None
+        self._quota_resets_at: Optional[float] = None
+        self._quota_seen = False
 
     # -- discovery -------------------------------------------------
     def _newest_rollout(self, now: float):
@@ -192,6 +236,11 @@ class CodexRolloutSource:
             self._last_event_at = now
             return
         if event in ACTIVITY_EVENTS:
+            if self.quota and event == "token_count":
+                rl = extract_rate_limits(line)
+                if rl is not None:
+                    self._quota_pct, self._quota_resets_at = rl
+                    self._quota_seen = True
             if self._state in ("thinking", "waiting_input"):
                 self._last_event_at = now
             return
@@ -203,12 +252,29 @@ class CodexRolloutSource:
             self._state = state
             self._state_since = now
 
+    def overlay(self, now: float) -> dict:
+        if not self.quota or not self._quota_seen:
+            return {}
+        if self._quota_resets_at is not None and now > self._quota_resets_at + 60.0:
+            return {"quota_pct": None}
+        return {"quota_pct": self._quota_pct}
+
     # -- StateSource protocol --------------------------------------
     def poll(self, now: float) -> Optional[Signal]:
-        found = self._newest_rollout(now)
-        if found is None:
-            return None
-        newest, mtime = found
+        if self._path is None or now - self._last_scan >= DISCOVERY_INTERVAL_S:
+            self._last_scan = now
+            found = self._newest_rollout(now)
+            if found is None:
+                return None
+            newest, mtime = found
+            self._cached_mtime = mtime
+        else:
+            newest = self._path
+            try:
+                mtime = newest.stat().st_mtime
+                self._cached_mtime = mtime
+            except OSError:
+                mtime = self._cached_mtime
         switched = newest != self._path
         if switched:
             self._switch_to(newest)

@@ -24,9 +24,9 @@ from host.ambient.sources import (  # noqa: E402
 def _run_daemon(args) -> int:
     sources = [AgentStateFileSource(args.state_file)]
     poll_interval = 0.5
-    if args.codex:
+    if args.codex or args.codex_quota:
         from host.ambient.codex import CodexRolloutSource
-        sources.append(CodexRolloutSource())
+        sources.append(CodexRolloutSource(quota=args.codex_quota))
     if args.antigravity or args.antigravity_quota:
         from host.ambient.antigravity import AntigravitySource
         sources.append(AntigravitySource(quota=args.antigravity_quota))
@@ -104,6 +104,10 @@ def main(argv=None) -> int:
                    help="Codex/ChatGPT desktop rollout tail source "
                         "(opt-in; reads event type names only, "
                         "never message bodies)")
+    p.add_argument("--codex-quota", action="store_true",
+                   help="also read numeric rate_limits from Codex "
+                        "token_count events for the left quota bar "
+                        "(implies --codex)")
     p.add_argument("--typing", action="store_true",
                    help="typing heatmap source (opt-in; rhythm only, "
                         "never key content)")

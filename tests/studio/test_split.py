@@ -28,9 +28,11 @@ def test_both_thinking_identity_tints():
     right = px(f, 6, 3)
     assert left[2] > left[1] > left[0]          # sky blue dominant
     assert right[0] > right[1] and right[2] > right[1]  # magenta
-    # seam columns dimmer than their neighbours
-    assert sum(px(f, 3, 3)) < sum(px(f, 2, 3))
-    assert sum(px(f, 4, 3)) < sum(px(f, 5, 3))
+    # seam columns (3, 4) are strictly dark and symmetric
+    assert px(f, 3, 3) == (0, 0, 0)
+    assert px(f, 4, 3) == (0, 0, 0)
+    assert px(f, 0, 3) == px(f, 2, 3)
+    assert px(f, 5, 3) == px(f, 7, 3)
 
 
 def test_idle_zone_ember_tinted_and_none_ok():
@@ -77,9 +79,10 @@ def test_session_dots_capped_at_three():
                      sig("antigravity", "thinking",
                          payload={"sessions": 2}), t=0.9)
     assert px(f, 0, 0) == px(f, 2, 0) == (255, 245, 220)
-    assert px(f, 3, 0) != (255, 245, 220)       # capped at 3
-    assert px(f, 4, 0) == px(f, 5, 0) == (255, 245, 220)
-    assert px(f, 6, 0) != (255, 245, 220)
+    assert px(f, 3, 0) == (0, 0, 0)             # seam stays dark
+    assert px(f, 4, 0) == (0, 0, 0)             # seam stays dark
+    assert px(f, 5, 0) == px(f, 6, 0) == (255, 245, 220)
+    assert px(f, 7, 0) != (255, 245, 220)
     f = render_split(sig("codex", "thinking"),
                      sig("antigravity", "thinking"), t=0.9)
     assert px(f, 0, 0) != (255, 245, 220)       # no count, no dots

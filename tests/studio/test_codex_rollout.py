@@ -156,3 +156,35 @@ def test_replayed_old_tail_does_not_relight(tmp_path):
     fx3.path.write_text(_line("exec_approval_request"))
     os.utime(fx3.path, (fx3.now - 600, fx3.now - 600))
     assert fx3.poll().state == "waiting_input"       # recent: still waits
+
+
+def test_codex_quota_extracts_rate_limits_and_staleness(tmp_path):
+    from host.ambient.codex import CodexRolloutSource
+
+    sessions = tmp_path / "sessions" / "2026" / "12" / "23"
+    sessions.mkdir(parents=True)
+    rollout = sessions / "rollout-test.jsonl"
+    now = 1_800_000_000.0
+    line = json.dumps({
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "primary": {"used_percent": 14.0, "window_minutes": 300,
+                            "resets_at": now + 3600},
+                "secondary": {"used_percent": 41.0, "window_minutes": 10080,
+                              "resets_at": now + 86400},
+            },
+        },
+    }) + "\n"
+    rollout.write_text(line)
+    # Disabled by default.
+    src_off = CodexRolloutSource(codex_home=tmp_path)
+    src_off.poll(now)
+    assert src_off.overlay(now) == {}
+    # Enabled with quota=True: takes tightest remaining (min(86, 59) = 59).
+    src_on = CodexRolloutSource(codex_home=tmp_path, quota=True)
+    src_on.poll(now)
+    assert src_on.overlay(now) == {"quota_pct": 59.0}
+    # After reset_time + grace with no new event -> unknown (None).
+    assert src_on.overlay(now + 4000) == {"quota_pct": None}

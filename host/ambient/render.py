@@ -155,7 +155,7 @@ def render_state(state: str, t: float, progress: float = 0.0) -> bytes:
 # error in either zone takes over the full frame.
 IDENTITY = {
     "codex": (50, 160, 255),
-    "antigravity": (240, 80, 200),
+    "antigravity": (175, 58, 146),  # balanced ~0.73x brightness vs sky blue
 }
 LEFT_IDENTITY = IDENTITY["codex"]
 RIGHT_IDENTITY = IDENTITY["antigravity"]
@@ -172,7 +172,7 @@ _QUOTA_COLOURS = ((50, (70, 150, 95)), (20, (190, 140, 45)),
 
 def _zone_pixels(buf: bytearray, x0: int, state: str, t: float,
                  progress: float, identity) -> None:
-    """Render one 4-column zone (x0..x0+3) into buf in place."""
+    """Render one symmetric 3-column zone (x0..x0+2) into buf in place."""
     def put(x, y, scale, colour):
         i = (y * 8 + x) * 3
         for c in range(3):
@@ -183,8 +183,8 @@ def _zone_pixels(buf: bytearray, x0: int, state: str, t: float,
             row = 7 - y
             wave = 0.44 + 0.56 * (0.5 + 0.5 * math.sin(
                 2 * math.pi * (row / 8.0 - t / 2.4)))
-            for dx in range(4):
-                edge = 0.55 if dx in (0, 3) else 1.0
+            for dx in range(3):
+                edge = 0.72 if dx in (0, 2) else 1.0
                 put(x0 + dx, y, wave * edge * 0.85, identity)
     elif state == "building":  # column height = progress, identity
         height = max(0.0, min(1.0, progress)) * 8.0
@@ -193,27 +193,25 @@ def _zone_pixels(buf: bytearray, x0: int, state: str, t: float,
             if fill <= 0:
                 continue
             shimmer = 0.85 + 0.15 * math.sin(2 * math.pi * t / 0.8)
-            for dx in range(4):
+            for dx in range(3):
                 put(x0 + dx, 7 - row,
-                    fill * shimmer * (1.0 if dx in (1, 2) else 0.5),
+                    fill * shimmer * (1.0 if dx == 1 else 0.6),
                     identity)
-    elif state == "done":  # warm white fills the whole zone (not just
-        # the centre, which read too dim at half width); surge then cap
+    elif state == "done":  # warm white fills the whole 3-col zone; surge then cap
         s = 0.55 + 0.45 * math.sin(2 * math.pi * t / 1.2) \
             if t < 3.0 else WARM_WHITE_CAP
-        for dx in range(4):
+        for dx in range(3):
             for y in range(7):
                 put(x0 + dx, y,
-                    s * (0.7 if dx in (0, 3) or y == 0 else 1.0),
+                    s * (0.75 if dx in (0, 2) or y == 0 else 1.0),
                     STATES["done"])
     elif state == "unknown":  # grey breath, zone centre
         s = 0.10 + 0.10 * (0.5 + 0.5 * math.sin(2 * math.pi * t / 4.0))
-        for dx in (1, 2):
-            for y in (3, 4):
-                put(x0 + dx, y, s, UNKNOWN_COLOUR)
+        for y in (3, 4):
+            put(x0 + 1, y, s, UNKNOWN_COLOUR)
     else:  # idle / None / anything else: identity ember, bottom rows
         s = 0.18 + 0.07 * (0.5 + 0.5 * math.sin(2 * math.pi * t / 6.0))
-        for dx in range(4):
+        for dx in range(3):
             put(x0 + dx, 7, s, identity)
             put(x0 + dx, 6, s * 0.4, identity)
 
@@ -282,19 +280,14 @@ def render_split(left, right, t: float = 0.0, left_t: float = None,
     buf = bytearray(192)
     for sig, x0, phase, identity in (
             (left, 0, lt, LEFT_IDENTITY),
-            (right, 4, rt, RIGHT_IDENTITY)):
+            (right, 5, rt, RIGHT_IDENTITY)):
         state = sig.state if sig is not None else "idle"
         progress = sig.progress if sig is not None else 0.0
         _zone_pixels(buf, x0, state, phase, progress, identity)
-    # Centre seam: dim the two middle columns so zones read apart
-    # through the frosted shell.
-    for y in range(8):
-        for x in (3, 4):
-            i = (y * 8 + x) * 3
-            for c in range(3):
-                buf[i + c] = int(buf[i + c] * 0.25)
+    # Columns 3 & 4 stay completely dark as a clean symmetric seam above the
+    # 4+4 bottom quota bar overlay.
     # Session-count dots: up to 3 white dots per zone on the top row.
-    for sig, x0 in ((left, 0), (right, 4)):
+    for sig, x0 in ((left, 0), (right, 5)):
         if sig is None:
             continue
         try:
