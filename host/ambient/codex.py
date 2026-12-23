@@ -105,6 +105,8 @@ class CodexRolloutSource:
     agent state-file source, so the arbiter's tie-break (newest
     timestamp wins) decides between them."""
 
+    zone = "left"   # split-zone display: Codex owns the left half
+
     def __init__(self, codex_home=None):
         home = codex_home or os.environ.get("CODEX_HOME") \
             or Path.home() / ".codex"

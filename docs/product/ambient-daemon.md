@@ -152,3 +152,124 @@ Codex 升级改名后未知事件会被忽略、灯保持 idle，需要更新
 `host/ambient/codex.py` 里的 `EVENT_STATE_MAP`（映射表集中
 一处）。审批事件名在不同版本有变体，表里已尽量列全，但仍需
 在真实桌面应用上验证。
+
+## Antigravity 状态源（--antigravity，默认关）
+
+```sh
+python3 -m host.ambient --antigravity
+python3 -m host.ambient --antigravity --antigravity-quota --codex --typing --inbox
+```
+
+原理：只读 `~/.gemini/antigravity` 与 `~/.gemini/antigravity-cli`
+的 `conversation_summaries.db`（只取 conversation_id / status /
+killed / last_modified_time / last_user_input_step_index 列），
+`status=CASCADE_RUN_STATUS_RUNNING`、未 killed、5 分钟内有更新
+才算活跃；再读对应 `conversations/<uuid>.db` 的 steps 步号与
+gen_metadata / executor_metadata 的 protobuf 元数据，只按字段
+tag/length 偏移定位模型名、取 gemini/claude 前缀归因，解析
+失败计入 unknown 不乱归因。SQLite 以只读方式打开（有 WAL 时
+可见、无 WAL 用 immutable，不在对方目录建 -wal/-shm），符号
+链接拒绝，扫描节流 2 秒，任何异常降级为无信号。
+
+边界，说清楚：**这个源只能给忙闲**。有活跃会话 → `thinking`
+（与 Codex/wrap 同优先级带，时间戳新者胜，payload 带活跃会话
+数与 gemini/claude/unknown 计数）；无活跃 → 无信号，让位给
+系统/打字/idle，绝不假装 idle 抢占。它看不到
+waiting_input / done / error——等审批、完成、失败要靠 hook
+写状态文件或下面的事件投递箱补。元数据格式是逆向本地文件
+所得（参考 TriBody-Agents 的同类做法），不是官方 API，
+Antigravity 升级改 schema 后会静默降级为无信号，需要更新
+`host/ambient/antigravity.py`。
+
+隐私设计：不读对话正文、标题、凭据；session id 不出模块，
+Signal 只带计数。默认关闭，显式加 `--antigravity` 才读。
+
+`--antigravity-quota`（隐含 `--antigravity`）：后台线程每
+60 秒跑一次 `agy usage --json`（找不到 agy 静默），只保留
+归一化的剩余百分比（Gemini 池与 Claude/GPT 共享池各取
+5 小时/周窗口较低者），以底行额度条叠加显示（见下）。
+读数超过 150 秒显示未知（灰色），绝不编造或外推额度。
+
+## 五类事件协议与投递箱（--inbox，默认关）
+
+事件模型参考 TriBody-Agents 的遥测投递箱，按 8×8 灯语义
+裁剪为五类。任何本地脚本/hook 把 JSON（单对象或数组）写进
+`~/.evse-pixel/inbox/`，守护进程轮询摄入后归档到
+`processed/`（保留最近 100 个，坏文件跳过计数不崩）。
+写入辅助（原子写：唯一临时文件 + replace）：
+
+```sh
+python3 -m host.ambient --inbox            # 守护进程开启投递箱
+python3 -m host.ambient emit '{"type":"decision","question":"Ship it?","options":["Yes","No"],"recommended":"Yes"}'
+python3 -m host.ambient emit '{"type":"quota","role":"executor","remaining_pct":64,"burn_rate_pct_per_h":7.5}'
+python3 -m host.ambient emit '{"type":"session","session_id":"S-01","role":"executor","status":"running"}'
+python3 -m host.ambient emit '{"type":"dispatch","source":"hub","target":"executor","kind":"dispatch"}'
+python3 -m host.ambient emit '{"type":"task","title":"Build CSV","owner":"executor","stage":"execute","progress":65}'
+python3 -m host.ambient emit '{"type":"decision","decision_id":"D1","status":"resolved"}'
+```
+
+每类事件可带 `timestamp`（Unix 秒或 ISO-8601，缺省为摄入
+时刻）与 `source`（来源标识）。字段与过期策略：
+
+| 类 | 关键字段 | 过期 |
+|---|---|---|
+| quota | role / remaining_pct（null=未知）/ burn_rate_pct_per_h / resets_at | 超 150 s 未更新 → 未知 |
+| session | session_id / role / status | running 需 5 分钟内心跳；非 running 立即移除 |
+| dispatch | source / target / kind（dispatch/receipt/consult） | 瞬时动画事件，保留 5 s |
+| task | title / owner / stage / progress（0..1 或 0..100） | 完成移除；1 小时无更新过期 |
+| decision | question / options / recommended / decision_id | 未解决不失效；status=resolved 移除 |
+
+事件到灯的映射（集中在 `host/ambient/events.py` 的
+`map_events` / `event_overlay`）：
+
+- **decision 未解决 → `waiting_input`**（最高 agent 优先级）；
+  积压 >1 时内圈顶行亮计数点。
+- **session running → `thinking`**，payload 带并行会话数。
+- **task 进行中 → `building`**，柱高 = progress。
+- **quota → 叠加层，不抢占状态**：底行额度条，宽度 = 剩余
+  比例，颜色绿→黄→红；未知画两颗暗灰像素（不是零、不是满）。
+- **dispatch → 叠加扫光动画**：亮柱 0.8 秒横扫（receipt
+  反向），不抢占状态。
+
+未知语义：额度曾经已知、后来过期（或被显式报为 null），且
+没有其他活跃信号时，灯显示**灰色慢呼吸 `unknown`**（优先级
+25，盖过 system 底噪、让位 typing 与 agent 状态），与 idle
+暖色余烬明确可区分——监工设备宁可说"不知道"，不假装空闲。
+
+隐私设计：事件不含消息正文；decision 的 question、task 的
+title 只存在于本机投递箱与守护进程内存，灯上只显示计数与
+进度。投递箱默认关闭，显式加 `--inbox` 才摄入。
+
+## 双 Agent 分区显示（--codex --antigravity 同时启用）
+
+两个 agent 源同时启用时自动进入分区模式；只启用一个时保持
+整屏单赢者行为不变。
+
+```sh
+python3 -m host.ambient --codex --antigravity --antigravity-quota --typing
+```
+
+- **分区**：左 4 列 Codex、右 4 列 Antigravity，中间两列压暗
+  作分隔缝。身份色（配色 B）：Codex 天蓝 `(50,160,255)`、
+  Antigravity 品红 `(240,80,200)`，只染 thinking / idle /
+  building 的主体色调；waiting 琥珀、error 红、done 暖白保留
+  状态语义不染色。done 在半区内铺满，不只亮中心。某区无信号
+  时显示该区身份色的余烬微光。
+- **整屏接管**：任一区 waiting_input / error，或 decision 事件
+  的 waiting、非分区源的 done/error/waiting，整屏渲染该状态
+  （error > waiting，同级新者胜，decision 积压计数点保留）；
+  接管结束自动回分区。需要你介入时不用先分辨是哪一边。
+- **会话计数点**：顶行每区最多 3 颗白点表示并行会话数
+  （源 payload 的 `sessions`；Antigravity 有计数，Codex 源
+  目前只跟最新一条 rollout、无计数则不画）。
+- **额度条分区**：底行左右各 4 格显示各自额度，降饱和压暗
+  （绿 `(70,150,95)` / 黄 `(190,140,45)` / 红 `(200,55,45)`，
+  亮段约 0.56 强度、轨道约 0.06），退到背景、变黄变红才
+  被注意到。Antigravity 额度来自 `--antigravity-quota`；
+  Codex 源不解析 rate_limits（只读事件类型名），左区额度可
+  由投递箱 quota 事件补入（通用额度填没有数据的那一区）；
+  无数据不画，过期画暗灰未知。
+- **dispatch 扫光**在分区模式下左区扫到右区（receipt 反向），
+  表示派单传球。交叉淡化在分区合成后统一做，夜间调制作用
+  于合成帧。typing / system 底噪在分区模式下让位（两区余烬
+  即背景），不再整屏显示。

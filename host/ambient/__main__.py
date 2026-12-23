@@ -27,6 +27,13 @@ def _run_daemon(args) -> int:
     if args.codex:
         from host.ambient.codex import CodexRolloutSource
         sources.append(CodexRolloutSource())
+    if args.antigravity or args.antigravity_quota:
+        from host.ambient.antigravity import AntigravitySource
+        sources.append(AntigravitySource(quota=args.antigravity_quota))
+    if args.inbox:
+        from host.ambient.events import InboxEventSource
+        sources.append(InboxEventSource(args.inbox_dir)
+                       if args.inbox_dir else InboxEventSource())
     if args.typing:
         from host.ambient.typing import TypingSource
         typing = TypingSource()
@@ -100,6 +107,19 @@ def main(argv=None) -> int:
     p.add_argument("--typing", action="store_true",
                    help="typing heatmap source (opt-in; rhythm only, "
                         "never key content)")
+    p.add_argument("--antigravity", action="store_true",
+                   help="Antigravity activity source (opt-in; reads "
+                        "run-state metadata only, never bodies; "
+                        "busy/idle only, no waiting/done)")
+    p.add_argument("--antigravity-quota", action="store_true",
+                   help="also poll `agy usage --json` once a minute "
+                        "for the quota bar overlay (implies "
+                        "--antigravity)")
+    p.add_argument("--inbox", action="store_true",
+                   help="five-class event inbox source (opt-in; "
+                        "JSON drops in ~/.evse-pixel/inbox/)")
+    p.add_argument("--inbox-dir", default=None,
+                   help="inbox directory (default ~/.evse-pixel/inbox)")
     p.add_argument("--no-system", action="store_true",
                    help="disable CPU/mem/thermal backdrop source")
     p.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
@@ -107,6 +127,11 @@ def main(argv=None) -> int:
     s.add_argument("state", choices=sorted(STATES))
     s.add_argument("--progress", type=float, default=0.0)
     s.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
+    e = sub.add_parser(
+        "emit", help="write one telemetry event JSON into the inbox "
+                     "(quota/session/dispatch/task/decision)")
+    e.add_argument("json", help="event as a JSON object string")
+    e.add_argument("--inbox-dir", default=None)
     w = sub.add_parser(
         "wrap", help="run a command with light tracking "
                      "(heartbeat + done/error on exit, exit code preserved)")
@@ -123,6 +148,17 @@ def main(argv=None) -> int:
     if args.cmd == "set":
         write_agent_state(args.state_file, args.state, args.progress)
         print(f"{args.state} -> {args.state_file}")
+        return 0
+    if args.cmd == "emit":
+        import json as _json
+        from host.ambient.events import DEFAULT_INBOX_DIR, write_event
+        try:
+            raw = _json.loads(args.json)
+            dest = write_event(args.inbox_dir or DEFAULT_INBOX_DIR, raw)
+        except Exception as exc:
+            print(f"emit: {exc}", file=sys.stderr)
+            return 2
+        print(f"event -> {dest}")
         return 0
     if args.cmd == "wrap":
         from host.ambient.wrap import run_wrapped

@@ -19,6 +19,7 @@ PRIORITY = {
     "thinking": 60,
     "building": 60,
     "typing": 40,   # covers system backdrop, yields to agent work
+    "unknown": 25,  # telemetry known-then-stale; above backdrop
     "system": 20,
     "idle": 10,
 }
