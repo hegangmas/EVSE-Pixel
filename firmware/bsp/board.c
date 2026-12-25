@@ -14,7 +14,60 @@ void board_led_enable(bool enable) {
     else GPIO_BC(GPIOB) = 1;
 }
 
-enum { EFFECT_BKP_MAGIC = 0x5Au, ROT_BKP_MAGIC = 0xA5u, ROT_ARMED_BIT = 4u };
+enum {
+    EFFECT_BKP_MAGIC = 0x5Au,
+    ROT_BKP_MAGIC    = 0xA5u,
+    ROT_ARMED_BIT    = 4u,
+    ROT_FLASH_MAGIC  = 0x524Fu, /* "RO" */
+};
+
+#if defined(__arm__)
+#include "../bootloader/fmc.h"
+/* Last 2 KiB page inside OTA_META region (0x0803C000..0x0803FFFF).
+   OTA metadata only uses page 0 (0x0803C000); page 7 is completely unused. */
+#define ROT_FLASH_PAGE   (OTA_META_BASE + OTA_META_SIZE - OTA_PAGE_SIZE)
+#define ROT_FLASH_SLOTS  (OTA_PAGE_SIZE / 4u)
+
+static uint8_t rot_flash_read(uint32_t *next_slot_out) {
+    const volatile uint32_t *words = (const volatile uint32_t *)ROT_FLASH_PAGE;
+    uint8_t rot = 0u;
+    uint32_t i = 0u;
+    for (; i < ROT_FLASH_SLOTS; ++i) {
+        uint32_t w = words[i];
+        if (w == 0xFFFFFFFFu) break;
+        if ((w >> 16) == ROT_FLASH_MAGIC && (w & 0xFFFCu) == 0u) {
+            rot = (uint8_t)(w & 3u);
+        }
+    }
+    if (next_slot_out) *next_slot_out = i;
+    return rot;
+}
+
+static void rot_flash_write(uint8_t rot) {
+    rot &= 3u;
+    uint32_t slot = 0u;
+    uint8_t cur = rot_flash_read(&slot);
+    if (slot > 0u && cur == rot) return; /* already persisted; avoid wear */
+    uint32_t saved;
+    __asm__ volatile("mrs %0, primask\ncpsid i" : "=r"(saved));
+    fmc_unlock();
+    if (slot >= ROT_FLASH_SLOTS) {
+        if (fmc_erase_page(ROT_FLASH_PAGE)) slot = 0u;
+    }
+    if (slot < ROT_FLASH_SLOTS) {
+        uint32_t word = ((uint32_t)ROT_FLASH_MAGIC << 16) | rot;
+        (void)fmc_program_word(ROT_FLASH_PAGE + slot * 4u, word);
+    }
+    fmc_lock();
+    __asm__ volatile("msr primask, %0" : : "r"(saved));
+}
+#else
+static uint8_t rot_flash_read(uint32_t *next_slot_out) {
+    if (next_slot_out) *next_slot_out = 0u;
+    return 0u;
+}
+static void rot_flash_write(uint8_t rot) { (void)rot; }
+#endif
 
 uint8_t board_boot_effect(uint8_t count) {
     uint8_t id = 0, rot = 0;
@@ -44,8 +97,12 @@ void board_boot_state(uint8_t count, uint8_t *effect_out, uint8_t *rotation_out,
     if ((raw_rot >> 8) == ROT_BKP_MAGIC) {
         rot = (uint8_t)(raw_rot & 3u);
         armed = (raw_rot & ROT_ARMED_BIT) != 0u;
+    } else {
+        /* Cold boot (power loss cleared BKP domain): restore from Flash. */
+        rot = rot_flash_read(NULL);
     }
 
+    bool rot_changed = false;
     bool next_armed = false;
     if (ext_reset && fx_valid && count > 1) {
         if (armed) {
@@ -53,6 +110,7 @@ void board_boot_state(uint8_t count, uint8_t *effect_out, uint8_t *rotation_out,
             id = (uint8_t)((id + count - 1u) % count);
             rot = (uint8_t)((rot + 1u) & 3u);
             next_armed = false;
+            rot_changed = true;
         } else {
             /* Single RESET: advance to next effect & arm the double-tap window. */
             id = (uint8_t)((id + 1u) % count);
@@ -62,15 +120,18 @@ void board_boot_state(uint8_t count, uint8_t *effect_out, uint8_t *rotation_out,
 
     BKP_DATA0 = (uint16_t)((EFFECT_BKP_MAGIC << 8) | id);
     BKP_DATA1 = (uint16_t)((ROT_BKP_MAGIC << 8) | (next_armed ? ROT_ARMED_BIT : 0u) | rot);
+    if (rot_changed) rot_flash_write(rot);
     if (effect_out) *effect_out = id;
     if (rotation_out) *rotation_out = rot;
     if (armed_out) *armed_out = next_armed;
 }
 
 void board_set_rotation(uint8_t rot) {
+    rot &= 3u;
     RCU_APB1EN |= RCU_APB1EN_PMUEN | RCU_APB1EN_BKPIEN;
     PMU_CTL |= PMU_CTL_BKPWEN;
-    BKP_DATA1 = (uint16_t)((ROT_BKP_MAGIC << 8) | (rot & 3u));
+    BKP_DATA1 = (uint16_t)((ROT_BKP_MAGIC << 8) | rot);
+    rot_flash_write(rot);
 }
 
 void board_disarm_rotation(void) {
