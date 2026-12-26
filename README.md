@@ -5,6 +5,7 @@
 |我要做什么|入口|
 |---|---|
 |打印白色 PLA 外壳（Case V3，推荐 6.7 mm 键帽）|[打印与装配](docs/hardware/Case-V3/)|
+|打印横置黑白双色外壳（PIXEL LAB R4）|[A1 双盘工程与装配](docs/hardware/PixelLab-R4/)|
 |分派工作|[10 份任务书](docs/archive/tasks/README.md) · [开发约定](AGENTS.md)|
 |看硬件|[投板资料与来源](docs/hardware/README.md) · [原理图工程](docs/hardware/RevA/RevA.epro2) · [按网络标注的连接图](docs/hardware/RevA/schematic.pdf)|
 |写程序|[架构](docs/architecture.md) · [协议](docs/protocol/v1.md) · [接口](shared/ports.h)|
