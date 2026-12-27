@@ -39,20 +39,30 @@ if(CMAKE_CROSSCOMPILING)
   target_link_options(bootloader.elf PRIVATE -nostdlib "-T${boot_ld}" -Wl,-Map=bootloader.map)
   add_custom_command(TARGET bootloader.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary bootloader.elf bootloader.bin)
   function(add_pixel_firmware name)
-    cmake_parse_arguments(FW "" "" "SOURCES;DEFINES" ${ARGN})
+    cmake_parse_arguments(FW "NO_BENCH;LTO" "" "SOURCES;DEFINES" ${ARGN})
+    set(FW_BENCH_SRC "")
+    set(FW_BENCH_DEF "")
+    if(NOT FW_NO_BENCH)
+      set(FW_BENCH_SRC firmware/services/usb/usb_bench.c)
+      set(FW_BENCH_DEF PIXEL_USB_BENCH)
+    endif()
     add_executable(${name}.elf
       firmware/startup/reset.c
       firmware/application/main.c
       firmware/drivers/is31/is31.c
       firmware/services/usb/usb_cdc.c
-      firmware/services/usb/usb_bench.c
+      ${FW_BENCH_SRC}
       firmware/services/ota/ota.c
       firmware/services/protocol/protocol_v1.c
       firmware/effects/registry.c
       firmware/services/scheduler/app.c
       ${FW_SOURCES})
-    target_compile_definitions(${name}.elf PRIVATE PIXEL_INTEGRATED PIXEL_USB_BENCH ${FW_DEFINES})
+    target_compile_definitions(${name}.elf PRIVATE PIXEL_INTEGRATED ${FW_BENCH_DEF} ${FW_DEFINES})
     target_link_libraries(${name}.elf PRIVATE board render c gcc)
+    if(FW_LTO)
+      target_compile_options(${name}.elf PRIVATE -flto)
+      target_link_options(${name}.elf PRIVATE -flto)
+    endif()
     target_link_options(${name}.elf PRIVATE -nostdlib "-T${ld}" "-Wl,-Map=${name}.map")
     set_property(TARGET ${name}.elf PROPERTY LINK_DEPENDS "${ld}")
     add_custom_command(TARGET ${name}.elf POST_BUILD COMMAND arm-none-eabi-objcopy -O binary ${name}.elf ${name}.bin)
@@ -62,6 +72,7 @@ if(CMAKE_CROSSCOMPILING)
   add_pixel_firmware(matrix SOURCES firmware/effects/matrix.c DEFINES PIXEL_BOOT_MATRIX)
   add_pixel_firmware(fireplace SOURCES firmware/effects/fireplace.c firmware/effects/fx_util.c DEFINES PIXEL_BOOT_FIREPLACE)
   add_pixel_firmware(effects
+    NO_BENCH LTO
     SOURCES
       firmware/effects/fx_util.c
       firmware/effects/matrix.c

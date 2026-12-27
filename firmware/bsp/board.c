@@ -15,10 +15,11 @@ void board_led_enable(bool enable) {
 }
 
 enum {
-    EFFECT_BKP_MAGIC = 0x5Au,
-    ROT_BKP_MAGIC    = 0xA5u,
-    ROT_ARMED_BIT    = 4u,
-    ROT_FLASH_MAGIC  = 0x524Fu, /* "RO" */
+    EFFECT_BKP_MAGIC  = 0x5Au,
+    ROT_BKP_MAGIC     = 0xA5u,
+    ROT_ARMED_BIT     = 4u,
+    ROT_FLASH_MAGIC   = 0x524Fu, /* "RO": legacy rotation-only word */
+    STATE_FLASH_MAGIC = 0x5250u, /* "RP": (effect << 8) | (rot & 3) */
 };
 
 #if defined(__arm__)
@@ -28,26 +29,34 @@ enum {
 #define ROT_FLASH_PAGE   (OTA_META_BASE + OTA_META_SIZE - OTA_PAGE_SIZE)
 #define ROT_FLASH_SLOTS  (OTA_PAGE_SIZE / 4u)
 
-static uint8_t rot_flash_read(uint32_t *next_slot_out) {
+static void state_flash_read(uint8_t count, uint8_t *fx_out, uint8_t *rot_out, uint32_t *next_slot_out) {
     const volatile uint32_t *words = (const volatile uint32_t *)ROT_FLASH_PAGE;
+    uint8_t fx = 0u;
     uint8_t rot = 0u;
     uint32_t i = 0u;
     for (; i < ROT_FLASH_SLOTS; ++i) {
         uint32_t w = words[i];
         if (w == 0xFFFFFFFFu) break;
-        if ((w >> 16) == ROT_FLASH_MAGIC && (w & 0xFFFCu) == 0u) {
+        uint32_t tag = w >> 16;
+        if (tag == ROT_FLASH_MAGIC && (w & 0xFFFCu) == 0u) {
+            rot = (uint8_t)(w & 3u);
+        } else if (tag == STATE_FLASH_MAGIC && (w & 0x00FCu) == 0u) {
+            uint8_t saved_fx = (uint8_t)((w >> 8) & 0xFFu);
+            if (count == 0u || saved_fx < count) fx = saved_fx;
             rot = (uint8_t)(w & 3u);
         }
     }
+    if (fx_out) *fx_out = fx;
+    if (rot_out) *rot_out = rot;
     if (next_slot_out) *next_slot_out = i;
-    return rot;
 }
 
-static void rot_flash_write(uint8_t rot) {
+static void state_flash_write(uint8_t fx, uint8_t rot) {
     rot &= 3u;
     uint32_t slot = 0u;
-    uint8_t cur = rot_flash_read(&slot);
-    if (slot > 0u && cur == rot) return; /* already persisted; avoid wear */
+    uint8_t cur_fx = 0u, cur_rot = 0u;
+    state_flash_read(0u, &cur_fx, &cur_rot, &slot);
+    if (slot > 0u && cur_fx == fx && cur_rot == rot) return; /* already persisted */
     uint32_t saved;
     __asm__ volatile("mrs %0, primask\ncpsid i" : "=r"(saved));
     fmc_unlock();
@@ -55,18 +64,20 @@ static void rot_flash_write(uint8_t rot) {
         if (fmc_erase_page(ROT_FLASH_PAGE)) slot = 0u;
     }
     if (slot < ROT_FLASH_SLOTS) {
-        uint32_t word = ((uint32_t)ROT_FLASH_MAGIC << 16) | rot;
+        uint32_t word = ((uint32_t)STATE_FLASH_MAGIC << 16) | ((uint32_t)fx << 8) | rot;
         (void)fmc_program_word(ROT_FLASH_PAGE + slot * 4u, word);
     }
     fmc_lock();
     __asm__ volatile("msr primask, %0" : : "r"(saved));
 }
 #else
-static uint8_t rot_flash_read(uint32_t *next_slot_out) {
+static void state_flash_read(uint8_t count, uint8_t *fx_out, uint8_t *rot_out, uint32_t *next_slot_out) {
+    (void)count;
+    if (fx_out) *fx_out = 0u;
+    if (rot_out) *rot_out = 0u;
     if (next_slot_out) *next_slot_out = 0u;
-    return 0u;
 }
-static void rot_flash_write(uint8_t rot) { (void)rot; }
+static void state_flash_write(uint8_t fx, uint8_t rot) { (void)fx; (void)rot; }
 #endif
 
 uint8_t board_boot_effect(uint8_t count) {
@@ -87,43 +98,51 @@ void board_boot_state(uint8_t count, uint8_t *effect_out, uint8_t *rotation_out,
     PMU_CTL |= PMU_CTL_BKPWEN;
 
     uint16_t raw_fx = BKP_DATA0;
-    uint8_t id = 0;
-    bool fx_valid = ((raw_fx >> 8) == EFFECT_BKP_MAGIC && count > 0 && (raw_fx & 0xFFu) < count);
-    if (fx_valid) id = (uint8_t)(raw_fx & 0xFFu);
-
     uint16_t raw_rot = BKP_DATA1;
-    uint8_t rot = 0;
-    bool armed = false;
-    if ((raw_rot >> 8) == ROT_BKP_MAGIC) {
-        rot = (uint8_t)(raw_rot & 3u);
-        armed = (raw_rot & ROT_ARMED_BIT) != 0u;
-    } else {
+    uint8_t flash_fx = 0u, flash_rot = 0u;
+    bool bkp_fx_ok = ((raw_fx >> 8) == EFFECT_BKP_MAGIC && count > 0 && (raw_fx & 0xFFu) < count);
+    bool bkp_rot_ok = ((raw_rot >> 8) == ROT_BKP_MAGIC);
+    if (!bkp_fx_ok || !bkp_rot_ok) {
         /* Cold boot (power loss cleared BKP domain): restore from Flash. */
-        rot = rot_flash_read(NULL);
+        state_flash_read(count, &flash_fx, &flash_rot, NULL);
     }
 
-    bool rot_changed = false;
+    uint8_t id = bkp_fx_ok ? (uint8_t)(raw_fx & 0xFFu) : flash_fx;
+    uint8_t rot = bkp_rot_ok ? (uint8_t)(raw_rot & 3u) : flash_rot;
+    bool armed = bkp_rot_ok && ((raw_rot & ROT_ARMED_BIT) != 0u);
+
+    bool state_changed = false;
     bool next_armed = false;
-    if (ext_reset && fx_valid && count > 1) {
+    if (ext_reset && bkp_fx_ok && count > 1) {
         if (armed) {
             /* Double-tap RESET within the startup window: revert effect & rotate +90 deg CW. */
             id = (uint8_t)((id + count - 1u) % count);
             rot = (uint8_t)((rot + 1u) & 3u);
             next_armed = false;
-            rot_changed = true;
+            state_changed = true;
         } else {
             /* Single RESET: advance to next effect & arm the double-tap window. */
             id = (uint8_t)((id + 1u) % count);
             next_armed = true;
+            state_changed = true;
         }
     }
 
     BKP_DATA0 = (uint16_t)((EFFECT_BKP_MAGIC << 8) | id);
     BKP_DATA1 = (uint16_t)((ROT_BKP_MAGIC << 8) | (next_armed ? ROT_ARMED_BIT : 0u) | rot);
-    if (rot_changed) rot_flash_write(rot);
+    if (state_changed) state_flash_write(id, rot);
     if (effect_out) *effect_out = id;
     if (rotation_out) *rotation_out = rot;
     if (armed_out) *armed_out = next_armed;
+}
+
+void board_set_effect(uint8_t id) {
+    RCU_APB1EN |= RCU_APB1EN_PMUEN | RCU_APB1EN_BKPIEN;
+    PMU_CTL |= PMU_CTL_BKPWEN;
+    BKP_DATA0 = (uint16_t)((EFFECT_BKP_MAGIC << 8) | id);
+    uint16_t raw_rot = BKP_DATA1;
+    uint8_t rot = ((raw_rot >> 8) == ROT_BKP_MAGIC) ? (uint8_t)(raw_rot & 3u) : 0u;
+    state_flash_write(id, rot);
 }
 
 void board_set_rotation(uint8_t rot) {
@@ -131,7 +150,9 @@ void board_set_rotation(uint8_t rot) {
     RCU_APB1EN |= RCU_APB1EN_PMUEN | RCU_APB1EN_BKPIEN;
     PMU_CTL |= PMU_CTL_BKPWEN;
     BKP_DATA1 = (uint16_t)((ROT_BKP_MAGIC << 8) | rot);
-    rot_flash_write(rot);
+    uint16_t raw_fx = BKP_DATA0;
+    uint8_t id = ((raw_fx >> 8) == EFFECT_BKP_MAGIC) ? (uint8_t)(raw_fx & 0xFFu) : 0u;
+    state_flash_write(id, rot);
 }
 
 void board_disarm_rotation(void) {

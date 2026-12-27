@@ -77,6 +77,7 @@ Result app_select_effect(uint8_t id, uint32_t now) {
     if (app.scan == 1) return BUSY;
     if (app.failed) return FAULT;
     effect_select(id);
+    board_set_effect(id);
     temporal_reset(&app.temporal);
     app.cal = id < (sizeof fx_cal / sizeof fx_cal[0]) ? fx_cal[id] : fx_cal[0];
     app.mode = PLUG;

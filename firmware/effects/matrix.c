@@ -56,7 +56,8 @@ static void render_stream(Frame *dst, uint8_t x, const DropStream *s, uint32_t e
     int32_t ease = (int32_t)((tri * tri * (768u - 2u * tri)) >> 16) - 128;
     int32_t surge_q8 = (ease * 150) >> 7; /* +-150 Q8 (~0.6 px gentle pulse) */
 
-    uint32_t raw_pos = (uint32_t)((((uint64_t)elapsed_ms * s->speed_q8) / 1000u + s->phase_q8) % s->span_q8);
+    uint32_t travel = (elapsed_ms / 1000u) * s->speed_q8 + ((elapsed_ms % 1000u) * s->speed_q8) / 1000u;
+    uint32_t raw_pos = (travel + s->phase_q8) % s->span_q8;
     int32_t pos = (int32_t)raw_pos + surge_q8;
     if (pos < 0) pos += (int32_t)s->span_q8;
     int32_t head_q8 = pos - 256; /* enters smoothly above row 0 */

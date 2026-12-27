@@ -5,6 +5,7 @@
 #include "board.h"
 
 /* Stubs for PIXEL_MULTI_EFFECT host test of software power cap (ABL). */
+void board_set_effect(uint8_t id) { (void)id; }
 void board_set_rotation(uint8_t rot) { (void)rot; }
 void board_disarm_rotation(void) {}
 bool led_recover(void) { return true; }

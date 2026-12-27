@@ -106,7 +106,7 @@ static uint32_t get_u32(const uint8_t *p) {
 static void draw_progress(uint32_t done, uint32_t total, bool complete, uint32_t now_ms) {
     Frame f;
     memset(&f, 0, sizeof f);
-    uint32_t lit_q8 = total ? (uint32_t)(((uint64_t)done * 64u * 256u) / total) : 0u;
+    uint32_t lit_q8 = total ? (done * (64u * 256u)) / total : 0u;
     if (complete) lit_q8 = 64u * 256u;
 
     for (unsigned i = 0; i < 64u; ++i) {

@@ -78,7 +78,7 @@ static int32_t lpf_step(int32_t cur, int32_t target, uint32_t dt_ms, uint32_t ta
     int32_t diff = target - cur;
     if (diff == 0 || dt_ms == 0u) return cur;
     if (tau_ms == 0u || dt_ms >= tau_ms) return target;
-    int32_t delta = (int32_t)(((int64_t)diff * (int64_t)dt_ms) / (int64_t)tau_ms);
+    int32_t delta = (diff * (int32_t)dt_ms) / (int32_t)tau_ms;
     if (delta == 0) return cur + (diff > 0 ? 1 : -1);
     return cur + delta;
 }
@@ -296,7 +296,7 @@ void charge_v2_step(ChargeV2State *s, const ChargeV2Input *in, uint32_t dt_ms) {
     if (s->ev_type == CV2_EV_UNPLUG && s->ev_dur_ms > 0u) {
         uint32_t rem = s->ev_dur_ms - s->ev_age_ms;
         int32_t start_h = ((int32_t)s->ev_snap_soc * 2048) / 100;
-        s->height_q8 = (int32_t)(((int64_t)start_h * (int64_t)rem) / (int64_t)s->ev_dur_ms);
+        s->height_q8 = (start_h * (int32_t)rem) / (int32_t)s->ev_dur_ms;
     } else if (s->ev_type == CV2_EV_PLUG_IN && s->ev_dur_ms > 0u) {
         /* 0 -> slight overshoot (106%) -> settle at target SOC height. */
         int32_t tgt_h = ((int32_t)s->soc_x10 * 2048) / 1000;
