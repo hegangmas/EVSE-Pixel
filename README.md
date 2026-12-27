@@ -4,6 +4,7 @@
 
 |我要做什么|入口|
 |---|---|
+|使用 Pixel Lab 菜单栏应用跟踪 Codex 多会话|[macOS 构建与登录自启](host/FocusMac/)|
 |打印白色 PLA 外壳（Case V3，推荐 6.7 mm 键帽）|[打印与装配](docs/hardware/Case-V3/)|
 |打印横置黑白双色外壳（PIXEL LAB R4）|[A1 双盘工程与装配](docs/hardware/PixelLab-R4/)|
 |分派工作|[10 份任务书](docs/archive/tasks/README.md) · [开发约定](AGENTS.md)|

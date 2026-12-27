@@ -1,0 +1,6 @@
+/Assets/*.iconset/
+/*.app/
+/*.plist
+/Focus/*.lock
+/Focus/preview-*
+/Focus/*.log
