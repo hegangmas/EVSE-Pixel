@@ -4,6 +4,9 @@ names='待命 思考 执行 灯雨 等回复 完成 失败'.split()
 duration=[5,9.2,8,7,8,6,6]
 RING_SECONDS=4.6
 SOFT_LIGHT=45
+# Gamma 2.2, RGB gains, deghost. Match host.ambient instead of inheriting
+# the last on-board effect's calibration after reset or USB reconnect.
+FOCUS_TUNE='tune 22 72 72 78 1'
 def frame(i,t):
     scale=1 if i in (0,1) else .90
     buf=bytearray(192)
@@ -55,6 +58,7 @@ class Output:
     def send(self,mode,t):
         if not self.ready:
             self.dev.command(f'light {SOFT_LIGHT}')
+            self.dev.command(FOCUS_TUNE)
             self.ready=True
         self.dev.request(16,frame(mode,t))
 

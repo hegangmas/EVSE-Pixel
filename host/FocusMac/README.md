@@ -1,4 +1,4 @@
-# Pixel Lab 0.2.1 · 日常使用
+# Pixel Lab 0.2.2 · 日常使用
 
 应用位于 ~/Applications/Pixel Lab.app，当前用户登录后由 ~/Library/LaunchAgents/local.pixellab.menu.plist 启动。无需打开终端。程序没有 Dock 窗口。菜单栏图标随状态变化，数字是仍在提示或执行的会话数。点击图标时刷新列表，菜单打开期间列表固定，避免误选。
 
@@ -28,3 +28,5 @@ bash build.sh
 首次安装前退出旧版推流服务。将生成的 Pixel Lab.app 放入 ~/Applications，将 local.pixellab.menu.plist 放入 ~/Library/LaunchAgents，然后重新登录。也可直接打开应用临时使用。
 
 菜单入口为 Menu.swift，状态管理入口为 Focus/manager.py。七种灯效采用 Focus v0.1 冻结参数，45% 全局亮度，目标 60 FPS，冰蓝光环周期 4.6 秒。应用图标源文件位于 Assets/PixelLab.png。
+
+从 0.2.2 起，Focus 在每次连接后的首个亮灯帧前下发 light 45 和 tune 22 72 72 78 1，避免继承演示模式的颜色增益。仅改变运行时设置。协议不能读回原增益，退出时板载灯效可能沿用 Focus 增益，重启板子可恢复板载预设。

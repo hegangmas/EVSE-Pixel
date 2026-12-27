@@ -27,8 +27,10 @@ print('ring OK')
 from demo import Output,SOFT_LIGHT
 class Recorder:
     def __init__(self):
+        self.commands=[]
         self.light=100
     def command(self,cmd):
+        self.commands.append(cmd)
         if cmd.startswith('light '):
             self.light=int(cmd.split()[1])
             if self.light==100:assert max(self.data)<=143
@@ -42,6 +44,12 @@ for mode in (1,1,2,1,0,1,4,3,5,6,1):
     out.send(mode,2.8)
     assert dev.light==SOFT_LIGHT
     assert dev.data==frame(mode,2.8)
+expected=['light 45','tune 22 72 72 78 1']
+assert dev.commands==expected
+# Reopen after a firmware reset, without changing the animation data.
+Output(dev).send(0,0)
+assert dev.commands==expected*2
+assert dev.data==frame(0,0)
 out.restore()
 assert dev.light==100
 lut=list(map(int,(Path(__file__).resolve().parents[3]/'firmware/services/scheduler/gamma.inc').read_text().splitlines()[12].strip('{},').split(',')))

@@ -21,7 +21,7 @@ python3 - <<'PY'
 import plistlib,pathlib
 app=pathlib.Path('Pixel Lab.app/Contents')
 with (app/'Info.plist').open('wb') as f:
-    plistlib.dump(dict(CFBundleName='Pixel Lab',CFBundleIdentifier='local.pixellab.menu',CFBundleExecutable='PixelLab',CFBundlePackageType='APPL',CFBundleIconFile='PixelLab.icns',CFBundleVersion='3',CFBundleShortVersionString='0.2.1',LSUIElement=True,LSMultipleInstancesProhibited=True,NSHighResolutionCapable=True),f)
+    plistlib.dump(dict(CFBundleName='Pixel Lab',CFBundleIdentifier='local.pixellab.menu',CFBundleExecutable='PixelLab',CFBundlePackageType='APPL',CFBundleIconFile='PixelLab.icns',CFBundleVersion='4',CFBundleShortVersionString='0.2.2',LSUIElement=True,LSMultipleInstancesProhibited=True,NSHighResolutionCapable=True),f)
 with open('local.pixellab.menu.plist','wb') as f:
     plistlib.dump(dict(Label='local.pixellab.menu',ProgramArguments=[str(pathlib.Path.home()/'Applications/Pixel Lab.app/Contents/MacOS/PixelLab')],RunAtLoad=True,LimitLoadToSessionType='Aqua',ProcessType='Interactive',KeepAlive={'SuccessfulExit':False}),f)
 PY
