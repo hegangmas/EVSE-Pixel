@@ -14,8 +14,8 @@ with tempfile.TemporaryDirectory() as tmp:
 print('OK')
 
 # Ten full cycles at 60 fps.
-rings=[frame(1,j/60) for j in range(2761)]
-assert rings[0]==rings[276]==rings[-1]
+rings=[frame(1,j/60) for j in range(2281)]
+assert rings[0]==rings[228]==rings[-1]
 assert all(min(f[2::3][j] for f in rings)>0 for j in (3,11,19,27))
 for a,b in zip(rings,rings[1:]):
     assert max(abs(x-y) for x,y in zip(a,b))<=7
@@ -59,7 +59,7 @@ def pwm(v):
 idle=[frame(0,j/60) for j in range(300)]
 assert idle[0]==frame(0,5)
 assert max(abs(x-y) for a,b in zip(idle,idle[1:]) for x,y in zip(a,b))<=2
-for fs,index in [(idle,107),(rings[:276],11)]:
+for fs,index in [(idle,107),(rings[:228],11)]:
     vals=[f[index] for f in fs]
     print(min(vals),max(vals),len(set(map(pwm,vals))))
     assert len(set(map(pwm,vals)))>30

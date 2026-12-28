@@ -1,8 +1,8 @@
 import math, sys, time, signal
 from pathlib import Path
 names='待命 思考 执行 灯雨 等回复 完成 失败'.split()
-duration=[5,9.2,8,7,8,6,6]
-RING_SECONDS=4.6
+RING_SECONDS=3.8
+duration=[5,2*RING_SECONDS,8,7,8,6,6]
 SOFT_LIGHT=45
 # Gamma 2.2, RGB gains, deghost. Match host.ambient instead of inheriting
 # the last on-board effect's calibration after reset or USB reconnect.
@@ -19,8 +19,12 @@ def frame(i,t):
     if i==0:
         for x in (3,4):dot(x,4,.42+.48*pulse(t/5))
     if i==1:
-        # charge_v2: a nonzero trough, a travelling crest and a soft edge.
-        radius=3.48-2.72*pulse((t%RING_SECONDS)/RING_SECONDS)
+        # Same 5:7 smoothstep timing as the fast-in, slow-out trial.
+        u=(t%RING_SECONDS)/RING_SECONDS
+        split=5/12
+        x=u/split if u<split else (1-u)/(1-split)
+        inward=x*x*(3-2*x)
+        radius=3.48-2.72*inward
         for x in range(8):
             for y in range(8):
                 r=math.hypot(x-3.5,y-3.5)
