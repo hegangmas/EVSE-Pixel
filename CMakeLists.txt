@@ -72,7 +72,7 @@ if(CMAKE_CROSSCOMPILING)
   add_pixel_firmware(matrix SOURCES firmware/effects/matrix.c DEFINES PIXEL_BOOT_MATRIX)
   add_pixel_firmware(fireplace SOURCES firmware/effects/fireplace.c firmware/effects/fx_util.c DEFINES PIXEL_BOOT_FIREPLACE)
   add_pixel_firmware(effects
-    NO_BENCH LTO
+    LTO
     SOURCES
       firmware/effects/fx_util.c
       firmware/effects/matrix.c

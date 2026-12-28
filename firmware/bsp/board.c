@@ -171,7 +171,7 @@ static bool wait_bits(volatile uint32_t *reg, uint32_t mask, uint32_t value) {
 }
 
 #ifndef PIXEL_SYSCLK_MHZ
-#define PIXEL_SYSCLK_MHZ 72
+#define PIXEL_SYSCLK_MHZ 120
 #endif
 #if PIXEL_SYSCLK_MHZ == 48
 #define PIXEL_PLL_MUL   RCU_PLL_MUL12

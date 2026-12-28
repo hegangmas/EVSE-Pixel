@@ -1,17 +1,5 @@
 #include "board.h"
 
-#if defined(PIXEL_MULTI_EFFECT) && defined(__arm__)
-#include <stddef.h>
-/* Compact byte-copy memcpy replacing libc's 308 B unrolled version. */
-__attribute__((used, noinline, optimize("no-tree-loop-distribute-patterns")))
-void *memcpy(void *dst, const void *src, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    while (n--) *d++ = *s++;
-    return dst;
-}
-#endif
-
 #ifdef PIXEL_USB_BENCH
 #include "../services/usb/usb_bench.h"
 #endif

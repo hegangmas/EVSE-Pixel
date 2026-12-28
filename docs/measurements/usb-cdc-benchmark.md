@@ -18,8 +18,9 @@
 | 优化前 · 72 MHz（默认） | 495.38 KiB/s (4.06 Mbps) | 688.88 KiB/s (5.64 Mbps) | 0.947 ms | 0.181 ms | 0.104 ms |
 | 优化前 · 96 MHz | 529.25 KiB/s (4.34 Mbps) | 767.72 KiB/s (6.29 Mbps) | 0.759 ms | 0.179 ms | 0.102 ms |
 | 优化前 · 120 MHz | 536.22 KiB/s (4.39 Mbps) | 808.75 KiB/s (6.63 Mbps) | 0.674 ms | 0.184 ms | 0.110 ms |
-| **优化后 · 72 MHz（现默认）** | **556.60 KiB/s** (4.56 Mbps) | **935.41 KiB/s** (7.66 Mbps) | **0.824 ms** | 0.183 ms | 0.116 ms |
-| **优化后 · 120 MHz** | **920.88 KiB/s** (7.54 Mbps) | **988.12 KiB/s** (8.09 Mbps) | **0.537 ms** | 0.190 ms | 0.105 ms |
+| 优化后 · 72 MHz | 556.60 KiB/s (4.56 Mbps) | 935.41 KiB/s (7.66 Mbps) | 0.824 ms | 0.183 ms | 0.116 ms |
+| 优化后 · 120 MHz | 920.88 KiB/s (7.54 Mbps) | 988.12 KiB/s (8.09 Mbps) | 0.537 ms | 0.190 ms | 0.105 ms |
+| **LTO + 正常 `memcpy` · 120 MHz（现默认）** | **986.62 KiB/s** (8.08 Mbps) | **1,001.75 KiB/s** (8.21 Mbps) | — | **0.164 ms** | **0.097 ms** |
 
 > 72 MHz 下保持壁炉 60 Hz 实时渲染（`keep_sched=1`）时：`SINK = 556.60 KiB/s`，`SOURCE = 851.44 KiB/s`，60 Hz 渲染 `dropped=0`、`errors=0`。
 
